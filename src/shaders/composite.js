@@ -276,6 +276,23 @@ export const compositeFragment = /* glsl */ `
     return sum;
   }
 
+  // Drops of spray adrift in a beam close by: at is where we look, from the lamp
+  float spray(vec3 at, vec3 rd, float t, float pixel) {
+    float sum = 0.0;
+    for (int k = 0; k < 4; k++) {
+      const float CELL = 0.00034;
+      vec3 q = at + rd * (float(k) - 1.5) * 0.00042 - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime;
+      vec3 c = floor(q / CELL);
+      float own = hash13(c + 0.5);
+      if (own < 0.55) continue;
+      vec3 v = (c + 0.5 + 0.7 * (vec3(hash13(c + 3.7), hash13(c + 11.3), hash13(c + 23.9)) - 0.5)) * CELL - q;
+      v -= rd * dot(v, rd);
+      float size = max(pixel * t * 0.75, 0.0000035);
+      sum += exp(-dot(v, v) / (size * size)) * pow((own - 0.55) / 0.45, 5.0);
+    }
+    return sum;
+  }
+
   // Light scattered towards us out of the beams, by damp sea air
   vec3 beamGlow(vec3 ro, vec3 rd, float tEnd, float pixel) {
     vec3 sum = vec3(0.0);
@@ -309,8 +326,16 @@ export const compositeFragment = /* glsl */ `
       // Only the lowest air is misty. And the higher we are the larger than life:
       // a slow star, turning on the sea
       float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 7.0 * smoothstep(1.5, 24.0, t));
-      // Right over our heads it dazzles; but not when it comes straight at us
-      murk *= 1.0 + 9.0 * sin2 * sin2 * exp(-t * t / 0.00022);
+      // Right over our heads it dazzles; but not when it comes straight at us. We see
+      // the shafts in it there, the mist blowing through, and every drop
+      float over = sin2 * sin2 * exp(-t * t / 0.00022);
+      if (over > 0.01) {
+        float shaft = textureLod(uNoise, (at - b.xyz * dot(at, b.xyz) * 0.94) / 0.0052, 0.0).a;
+        float wisp = textureLod(uNoise, (at - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime) / 0.0125, 0.0).r;
+        mist *= mix(1.0, clamp(3.4 * (shaft - 0.34), 0.0, 2.0) * smoothstep(0.18, 0.80, wisp) * 1.7, min(over * 1.6, 1.0));
+        sum += LAMP * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * over * 5200.0;
+      }
+      murk *= 1.0 + 5.0 * over;
       murk *= 1.0 - 0.62 * smoothstep(0.35, 0.80, -c) * smoothstep(0.0, 0.34, sin2);
       sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
     }
