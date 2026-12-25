@@ -530,7 +530,7 @@ export const exposureFragment = /* glsl */ `
       busy += min(light, 1.5) / 64.0;
     }
     float avg = exp(sum / 64.0);
-    float want = clamp(0.40 * pow(1.1 / avg, 0.52), 0.18, uMax * mix(1.0, clamp(pow(0.055 / avg, 0.9), 1.0, 7.0), uShade));
+    float want = clamp(0.40 * pow(1.1 / avg, 0.52), 0.18, uMax * mix(1.0, clamp(pow(0.13 / avg, 0.9), 1.0, 7.0), uShade));
     // Street lights keep eyes from opening wide, however dark it is between them
     float town = smoothstep(0.08, 0.45, pow(textureLod(uNightMap, uHere, 1.0).r, 2.2));
     want *= mix(1.0, mix(0.40, 0.33, town), uTown * max(smoothstep(0.05, 0.28, busy), town));

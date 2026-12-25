@@ -298,14 +298,15 @@ export const compositeFragment = /* glsl */ `
     }
     return s * 0.25;
   }
-  float castShadow(vec3 p, vec3 n) {
+  // wide: how soft its edge is, km
+  float castShadow(vec3 p, vec3 n, float wide) {
     if (uShadowOn < 0.5) return 1.0;
     for (int i = 0; i < 3 * uOne; i++) {
       vec3 c = (uShadowMat[i] * vec4(p + n * uShadowBias[i], 1.0)).xyz;
       vec3 e = abs(c - 0.5);
       float edge = max(e.x, e.y);
       if (edge < 0.48 && e.z < 0.5) {
-        float s = shadowTap(c, i, 1.6);
+        float s = shadowTap(c, i, max(wide * 1.1 / uShadowBias[i], 1.6));   // two texels are a bit less than the bias
         return i == 2 ? mix(s, 1.0, smoothstep(0.40, 0.48, edge)) : s;
       }
     }
@@ -542,9 +543,9 @@ export const compositeFragment = /* glsl */ `
   }
 
   const vec3 OTWAY = vec3(-0.62606, -0.62738, -0.46307), ALBERNAZ = vec3(0.65958, 0.63635, 0.40002);
-  // direct: the sun's light, lamps: the lighthouses'. mirror: where in the picture it
+  // direct: the sun's light, open: the same out of the shade, lamps: the lighthouses'. mirror: where in the picture it
   // reflects something, and how much of that is to be added
-  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, vec3 direct, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float pixel, out vec3 mirror) {
+  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, vec3 direct, vec3 open, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float pixel, out vec3 mirror) {
     mirror = vec3(0.0);
     float mu = dot(g.dir, uSun);
     vec3 L = toLocal(g, uSun);
@@ -630,7 +631,9 @@ export const compositeFragment = /* glsl */ `
     vec3 glitter = direct * fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0)
                  * smoothstep(-0.02, 0.04, mu);
 
-    // The water itself. Foam and glare in the photograph aren't its colour
+    // The water itself. Where it washes over the shore it's dark on Flores, whose stones are black
+    if (depth == 0.0) photo *= mix(0.36, 1.0, smoothstep(3.0, 9.0, distance(g.dir, ALBERNAZ) * R));
+    // Foam and glare in the photograph aren't its colour
     // Coral seas are turquoise, and so is the water below both our lighthouses. Harbours
     // far from the equator aren't, whatever the haze in the photograph makes of them
     float warm = max(1.0 - smoothstep(0.50, 0.62, abs(g.dir.y)), 1.0 - smoothstep(30.0, 70.0, min(distance(g.dir, OTWAY), distance(g.dir, ALBERNAZ)) * R));
@@ -665,7 +668,7 @@ export const compositeFragment = /* glsl */ `
       deep *= 0.2;
     }
     vec3 body = nightly(max(tint * 0.85, deep), mu, t);
-    vec3 color = body / PI * direct * max(mu, 0.0) + body * dome;
+    vec3 color = body / PI * mix(open, direct, 0.78) * max(mu, 0.0) + body * dome;
     // Sun through the crests
     float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
     color += direct * vec3(0.004, 0.050, 0.042) * thin * calm;
@@ -1111,20 +1114,22 @@ export const compositeFragment = /* glsl */ `
       Place g = locate(p);
       bool afloat = wading || water > 0.5;
       float mu = dot(g.dir, uSun), px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
-      vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h);
+      vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h), open = direct;
       if (direct.r > 1e-4) {
         direct *= mix(1.0, cloudShadow(g, px, windAt(g.dir)), smoothstep(0.0, 0.05, dayAmount(mu)));
+        open = direct;
         if (tEnd < 400.0) {
           // On a mountainside the facets of the mesh would cast shadows on each other. At the capes
           // it's fine enough
           float rough = surface.w == 0.0 ? smoothstep(0.10, 0.45, 1.0 - dot(up, g.up)) * smoothstep(1.6, 4.0, min(distance(p, uLamp[0].xyz), distance(p, uLamp[1].xyz))) : 0.0;
-          direct *= castShadow(p + (afloat ? g.up * 0.0004 : up * rough * clamp(tEnd * 0.007, 0.002, 0.030)), up);
+          // Water passes light on sideways: a shadow on it is soft
+          direct *= castShadow(p + (afloat ? g.up * 0.0004 : up * rough * clamp(tEnd * 0.007, 0.002, 0.030)), up, afloat ? 0.022 * smoothstep(0.2, 2.5, tEnd) : 0.0);
         }
       }
       vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
       if (icy) photo = albedo = polar(albedo, water, g.dir, px);
       if (water > 0.01) {
-        color = shadeSea(photo, depth, swell.xy, swell.z, direct, lamps, g, rd, p, tEnd, pixel, mirror);
+        color = shadeSea(photo, depth, swell.xy, swell.z, direct, open, lamps, g, rd, p, tEnd, pixel, mirror);
         mirrors = mirror.z > 0.0;
       }
       if (water < 0.99) {
