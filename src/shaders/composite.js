@@ -1049,16 +1049,25 @@ export const compositeFragment = /* glsl */ `
     float cloudDist = FAR;
     vec3 lights = vec3(0.0);
 #else
-    // Dithered, and maybe at half resolution: smooth it over a small tent
-    vec2 cpx = 1.0 / vec2(textureSize(uCloudLight, 0));
-    vec4 cloud = texture(uCloudLight, vUv) * 0.25;
-    for (int i = 0; i < 4; i++) {
-      vec2 o = vec2(i < 2 ? -1.0 : 1.0, (i & 1) == 0 ? -1.0 : 1.0);
-      cloud += texture(uCloudLight, vUv + o * cpx * 0.75) * 0.125;
-      cloud += texture(uCloudLight, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) * cpx * 1.2) * 0.0625;
-    }
     float cloudDist = texture(uCloudDepth, vUv).r;
-    if (tEnd < NEAR && tEnd < cloudDist) cloud = CLEAR;
+    vec4 cloud = CLEAR;
+    if (cloudDist < 1000.0 && !(tEnd < NEAR && tEnd < cloudDist)) {
+      // Dithered, and maybe at half resolution: smooth it over a small tent. Where a ridge
+      // stands before a cloud, though, neither side of its edge can borrow from the other
+      vec2 size = vec2(textureSize(uCloudLight, 0)), at = vUv * size;
+      bool open = tEnd > cloudDist;
+      float sum = 0.0;
+      vec4 all = vec4(0.0);
+      for (int i = 0; i < 9; i++) {
+        ivec2 q = clamp(ivec2(at) + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), ivec2(size) - 1);
+        float d = textureLod(uGDist, (vec2(q) + 0.5) / size, 0.0).r;
+        if ((d <= 0.0 || d < NEAR || d > cloudDist) != open) continue;
+        vec2 w = max(1.0 - 0.555 * abs(vec2(q) + 0.5 - at), 0.0);
+        all += texelFetch(uCloudLight, q, 0) * w.x * w.y;
+        sum += w.x * w.y;
+      }
+      if (sum > 0.0) cloud = all / sum;
+    }
     vec3 lights = uAurora > 0.5 ? aurora(rd, tEnd) : vec3(0.0);
 #endif
 
