@@ -366,21 +366,24 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     /**
      * Stream around some eyes: { dir, altitude, k, matrix, frustum, later }. The
      * first is the camera; the rest are where it's going. For those that come
-     * `later` the ground is only loaded, not drawn.
+     * `later` the ground is only loaded, not drawn. How many tiles to take in at
+     * once? All of them if nobody watches them come.
      */
     update(eyes, dt, uploads = UPLOADS, sun = null) {
+      const patient = uploads === Infinity;
       clock += dt;
       for (let i = 0; i < uploads && arrived.length; i++) {
         const { tile, result } = arrived.shift();
         if (result.streets) {
           tile.lamps = result.lights ? lampTexture(result) : lightless;
-          tile.lampsAt = lampsCame = clock;
+          tile.lampsAt = patient ? -1 : lampsCame = clock;
           continue;
         }
         Object.assign(tile, {
           wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, rough: result.rough, plots: result.plots, state: 'ready',
         });
         tile.photo = result.photo ? photoTexture(result.photo, anisotropy) : null;
+        if (tile.parent && tile.parent.z <= ELEVATION_ZOOM) inherit(result.heights, tile);
         tile.mesh = buildMesh(tile, result, shared);
         // Left to three, all four of a family would go up in the frame that first shows them
         for (const texture of [tile.photo, tile.mesh.material.uniforms.uSlope.value]) if (texture) renderer.initTexture(texture);
@@ -391,7 +394,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       // Reselect when something arrived, when we've moved, or now and then
       frame++;
       if (split !== goal) {
-        split += THREE.MathUtils.clamp(goal - split, -dt * 0.15, dt * 0.15);
+        split = patient ? goal : split + THREE.MathUtils.clamp(goal - split, -dt * 0.15, dt * 0.15);
         dirty = true;
       }
       if (uploads === UPLOADS && frame % PACE) return;
@@ -711,6 +714,32 @@ const CAPES = SITES.map((site) => ({ site, at: latLonToDirection(site.lat, site.
 
 const white = new THREE.DataTexture(new Uint8Array([128, 128, 0, 255]), 1, 1);
 white.needsUpdate = true;
+
+/**
+ * A tile melts out of the one above, so it has to know what that looks like: it's
+ * measured less finely, and in steep country tens of metres off. (Deeper tiles are
+ * all cut from the same heights, and know by themselves.)
+ */
+function inherit(heights, { x, y, parent }) {
+  const at = (i, j) => (j * ROW + i) * 2 + 1;
+  for (let j = 0; j < ROW; j += 2) {
+    for (let i = 0; i < ROW; i += 2) heights[at(i, j)] = sample(parent.grid, parent.n, ((x & 1) + i / SEGMENTS) / 2, ((y & 1) + j / SEGMENTS) / 2);
+  }
+  for (let j = 0; j < ROW; j++) {
+    for (let i = j & 1 ? 0 : 1; i < ROW; i += j & 1 ? 1 : 2) {
+      const [a, b] = !(j & 1) ? [at(i - 1, j), at(i + 1, j)] : i & 1 ? [at(i + 1, j - 1), at(i - 1, j + 1)] : [at(i, j - 1), at(i, j + 1)];
+      heights[at(i, j)] = (heights[a] + heights[b]) / 2;
+    }
+  }
+  // And its skirt, which hangs from the rim all the way round
+  let k = ROW * ROW;
+  const drop = heights[k * 2] - heights[0];
+  const hem = (i, j) => { heights[k++ * 2 + 1] = heights[at(i, j)] + drop; };
+  for (let i = 0; i < SEGMENTS; i++) hem(i, 0);
+  for (let j = 0; j < SEGMENTS; j++) hem(SEGMENTS, j);
+  for (let i = SEGMENTS; i > 0; i--) hem(i, SEGMENTS);
+  for (let j = SEGMENTS; j > 0; j--) hem(0, j);
+}
 
 function buildMesh(tile, { positions, heights, slope, n }, shared) {
   const geometry = new THREE.BufferGeometry();

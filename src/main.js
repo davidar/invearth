@@ -480,7 +480,7 @@ async function init() {
     // Below level 2 the film's ground is no finer than its pixels: tiles are what keeps the processor busy.
     // Wandering, we come close to steep mountains, and it would show
     terrain.detail = DETAIL[level].detail * (mode === 'film' && level < 2 ? quality : 1);
-    terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
+    terrain.update([view.eye(aspect), ...eyes], dt, offline ? Infinity : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
     city.update([view.eye(aspect), ...eyes], dt);
     // Nobody sees these, so leave the graphics card to the loading and draw only a few
     if (jump?.dark) {
@@ -666,9 +666,9 @@ async function init() {
       /** Load the ground for the current view, and for some times ahead, without drawing; true when done */
       stream(...times) {
         const aspect = canvas.width / canvas.height;
-        const ahead = times.map((t) => { sampleFilm(t, scout); return scout.eye(aspect); });
-        terrain.update([view.eye(aspect), ...ahead], 1, 1000, view.sun);
-        city.update([view.eye(aspect), ...ahead], 1);
+        const ahead = times.map((t) => { sampleFilm(t, scout); return { ...scout.eye(aspect), later: true }; });
+        terrain.update([view.eye(aspect), ...ahead], 0, Infinity, view.sun);
+        city.update([view.eye(aspect), ...ahead], 0);
         return terrain.isSettled && city.isSettled;
       },
       get isSettled() { return terrain.isSettled && city.isSettled; },

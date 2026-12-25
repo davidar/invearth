@@ -67,7 +67,8 @@ Notes
 - By night the light comes from the day on the far side: `dayside()`. Before the world has closed,
   call it the moon. Towns light the clouds above them: `townGlow()`
 - In the normal's w exactly 0 is land, 0.012 to 1 water, and there must be nothing in between:
-  street light and depth of water share the albedo's alpha
+  street light and depth of water share the albedo's alpha. There 254 of 255 means a river or lake, and the
+  sea skips it
 - A hollow-world ray meets air twice, near you and at the far side: `march()` runs twice, in a loop
 - Light is linear until `finalFragment`
 - `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land
@@ -101,6 +102,10 @@ Notes
 - The film loads for views 1, 2.5 and 5 s ahead (`look()` in main.js). Below level 2 the later ones only
   load (`wanted`) and nothing's drawn finer for them (`visible`): that took a third of the draw calls
 - A download that fails is tried again, and until then the ground isn't "settled" (`waiting`)
+- What a tile melts out of are its parent's own heights (`inherit()`): each zoom is measured afresh, and in
+  steep country they're tens of metres apart
+- `stream()` in main.js, which loads the ground for video, must not move the terrain's clock or change what's
+  drawn: tiles then never melted but jumped
 - Photographs go to the graphics card as plain pixels, two tiles a frame, and `sentOff()` lets go of
   them and of the meshes once they're there. What stays would have to be cleared away in mid-film
 - Heights are unpacked from the PNG files (`lib/heights.js`), never read off a canvas: Brave, and Firefox

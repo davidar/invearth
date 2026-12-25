@@ -268,8 +268,9 @@ export const terrainFragment = /* glsl */ `
         street = ((lamps.g > lamps.r ? 128.0 : 1.0) + light) / 255.0;
       }
     }
-    // Depth, of which one value is set aside for lakes and rivers
-    float depth = vHeight > 0.0032 ? 254.0 / 255.0 : clamp(-vHeight / 0.018, 0.0, 1.0);
+    // Depth, of which one value is set aside for lakes and rivers: the sea skips it, or there'd be a line of river in it
+    float depth = clamp(-vHeight / 0.018, 0.0, 1.0);
+    depth = vHeight > 0.0032 ? 254.0 / 255.0 : depth > 253.4 / 255.0 ? 1.0 : depth;
     outAlbedo = vec4(sqrt(max(albedo, 0.0)), water > 0.0 ? depth : street);
     outNormal = vec4(normal, water);
     outDist = vec4(length(vLocal));
