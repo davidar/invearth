@@ -220,10 +220,16 @@ export function sculpt(site, x, y, dem) {
         + (1 - face) * (1 - Math.exp(-toWater / 2.4)) * 2.2 * Math.max(0, fbm(x / 9, y / 9, 2));
     }
   }
-  for (const [rx, ry, r, top] of site.reefs) {
-    if ((x - rx) ** 2 + (y - ry) ** 2 > (2.4 * r) ** 2) continue; // out of reach, however ragged it is
-    const d = Math.hypot(x - rx, y - ry) / (r * (1 + 0.5 * noise(x / 7, y / 7)));
+  const reefs = site.rocks ??= Float64Array.from(site.reefs.flat()); // in a row, like the outlines: much quicker
+  for (let i = 0; i < reefs.length; i += 4) {
+    const rx = reefs[i];
+    const ry = reefs[i + 1];
+    const r = reefs[i + 2];
+    const away2 = (x - rx) * (x - rx) + (y - ry) * (y - ry);
+    if (away2 > 5.76 * r * r) continue; // out of reach, however ragged it is
+    const d = Math.sqrt(away2) / (r * (1 + 0.5 * noise(x / 7, y / 7)));
     if (d > 1.6) continue;
+    const top = reefs[i + 3];
     // Ragged teeth, and between them a shelf that the waves wash over
     const tooth = Math.max(0, 1 - 1.9 * Math.abs(noise(x / 6.1 + rx, y / 6.1 + ry)));
     h = Math.max(h, top * (1 - d * d) * (0.42 + 1.15 * tooth * tooth) + 0.7 * noise(x / 2.7, y / 2.7) - 0.25);
