@@ -329,6 +329,9 @@ export const taaFragment = /* glsl */ `
   ${viewChunk}
   ${reprojectChunk}
   uniform sampler2D uCurrent;
+  uniform sampler2D uSea;
+  uniform float uSeaOn;
+  uniform float uChance;       // 1 if reflections in the sea have grain that needs smoothing
   uniform sampler2D uHistory;
   uniform vec2 uSizeBefore;
   uniform float uReset;
@@ -382,6 +385,14 @@ export const taaFragment = /* glsl */ `
       float moved = length((uv - vUv) * uResolution);
       soft = within(uHistory, uv, res).a + 0.4 * dot(f, 1.0 - f);
       float fresh = max(mix(0.07, 0.16, clamp(moved / 12.0, 0.0, 1.0)), 0.07 + 0.07 * min(soft, 1.0));
+      // Whether a bit of the sea mirrors the land is settled by chance, one ray at a time. Past
+      // the nearest waves take longer over it, and ask the neighbours what they have found
+      float sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0).w : 0.0;
+      if (sea > 0.0 && abs(cur.a) > sea * 0.99) {
+        float chance = uChance * smoothstep(0.02, 0.15, sea) * (1.0 - smoothstep(18.0, 30.0, sea));
+        fresh *= 1.0 - 0.45 * chance;
+        now = mix(now, m1, 0.65 * chance);
+      }
       fresh = max(fresh, uFresh);
       if (alive) { fresh = 0.75; soft = 0.0; }
       soft *= 1.0 - fresh;
