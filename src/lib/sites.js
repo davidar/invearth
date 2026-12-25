@@ -80,6 +80,7 @@ export const ALBERNAZ = {
   },
   rock: [0.105, 0.092, 0.080],
   beds: 0.55,
+  flows: 6,
 };
 
 export const SITES = [OTWAY, ALBERNAZ];
@@ -174,6 +175,20 @@ function measure(line, x, y) {
   return [sum ** (-1 / 6), side < 0];
 }
 
+/**
+ * A cliff of lava, which came down in one flow upon another. Each breaks off in
+ * a wall, and on the rubble between two there's a ledge. They come and go along
+ * the coast. `face` goes from 0 at the foot to 1 at the top.
+ */
+function terraces(face, x, y, flows) {
+  const level = face * flows + 0.6 * noise(x / 61 + 5, y / 61) + 0.25 * noise(x / 19, y / 19 + 3);
+  const i = Math.floor(level);
+  const u = level - i;
+  const wall = i + 0.2 * u + 0.8 * smooth((u - 0.44) / 0.42);
+  const sharp = smooth(0.75 + 1.2 * noise(x / 43 - 9, y / 43)) * smooth(face / 0.12) * smooth((1 - face) / 0.08);
+  return face + ((wall - level) / flows) * sharp;
+}
+
 /** Height in metres near a lighthouse, given what the elevation data says */
 export function sculpt(site, x, y, dem) {
   const away = Math.sqrt(x * x + y * y); // hypot is slow
@@ -193,9 +208,12 @@ export function sculpt(site, x, y, dem) {
     if (above) {
       h = plateau - 3.4 * Math.exp(-toTop / 9) + 0.3 * fbm(x / 14, y / 14, 2);
     } else {
-      const f = toWater / (toWater + toTop + 1e-3);
+      let f = toWater / (toWater + toTop + 1e-3);
+      // Gullies, where water comes down
+      if (site.flows) f -= 0.17 * Math.sin(Math.PI * f) * (1 - Math.abs(noise(x / 29 + 11, y / 29 - 4))) ** 5;
       // Boulders at the foot, a steep face with ledges, a rounded lip
-      const face = 0.72 * smooth((f - 0.12) / 0.84) + 0.28 * Math.max(0, f - 0.12) / 0.88;
+      let face = 0.72 * smooth((f - 0.12) / 0.84) + 0.28 * Math.max(0, f - 0.12) / 0.88;
+      if (site.flows) face = terraces(face, x, y, site.flows);
       const ledge = 0.034 * smooth(0.5 + 1.1 * noise(x / 19 + 7, y / 19)) * Math.sin(face * 19 + 5 * noise(x / 41, y / 41)) * Math.sin(Math.PI * face);
       // It comes out of the water at a slope that the mesh can follow: a step would give it teeth
       h = 1.0 - 1.6 * Math.exp(-toWater / 2.4) + (plateau - 4.4) * (0.07 * Math.min(1, f / 0.2) + 0.93 * face + ledge)
@@ -205,7 +223,10 @@ export function sculpt(site, x, y, dem) {
   for (const [rx, ry, r, top] of site.reefs) {
     if ((x - rx) ** 2 + (y - ry) ** 2 > (2.4 * r) ** 2) continue; // out of reach, however ragged it is
     const d = Math.hypot(x - rx, y - ry) / (r * (1 + 0.5 * noise(x / 7, y / 7)));
-    if (d < 1.6) h = Math.max(h, top * (1 - d * d) + 0.9 * noise(x / 5, y / 5) - 0.2);
+    if (d > 1.6) continue;
+    // Ragged teeth, and between them a shelf that the waves wash over
+    const tooth = Math.max(0, 1 - 1.9 * Math.abs(noise(x / 6.1 + rx, y / 6.1 + ry)));
+    h = Math.max(h, top * (1 - d * d) * (0.42 + 1.15 * tooth * tooth) + 0.7 * noise(x / 2.7, y / 2.7) - 0.25);
   }
   // Level ground for the buildings
   const foot = smooth((away - 9) / 9);

@@ -125,8 +125,10 @@ export const terrainFragment = /* glsl */ `
     n.xy *= liftSlope(vHeight) / 3.0;   // slopes are stored at three times life
     vec3 normal = normalize(east * n.x + north * n.y + dir * n.z);
 
-    // Sand is warm, water isn't; glint and surf in the photograph still count
-    float water = slope.b * (1.0 - smoothstep(0.02, 0.05, (albedo.r - albedo.b) * (1.0 - slope.b * 0.6)));
+    // Sand is warm, water isn't. Glint and surf in the photograph still count: they're a
+    // little warm in all, but hardly for how bright they are
+    float sand = (albedo.r - albedo.b) * min(0.30 / (albedo.r + albedo.b + 0.001), 1.0);
+    float water = slope.b * (1.0 - smoothstep(0.02, 0.05, sand * (1.0 - slope.b * 0.6)));
     if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
 
     // Up close the photograph runs out: add grain, and make bare rock of the
@@ -149,6 +151,9 @@ export const terrainFragment = /* glsl */ `
       // gives way to another
       const float MEAN = 0.45;
       relief = ((coarse.g - MEAN) * 1.2 + (grain.g - MEAN) * 0.30) * 0.0006;
+      // Our cliffs reach a little further out than those in the photograph, which has sea there
+      float marine = smoothstep(0.02, 0.20, (albedo.b - albedo.r) / (albedo.b + albedo.r + 0.01)) * bare * (1.0 - smoothstep(0.0, 0.05, water));
+      albedo = mix(albedo, vec3(0.062, 0.078, 0.034) * (0.55 + coarse.g), marine * close);
       if (steep < 0.99) {
         // Turf: rank tussocks, grazed lawns between them, and paler, drier spots
         float green = (albedo.g - 0.5 * (albedo.r + albedo.b)) / (albedo.g + 0.004);
@@ -172,11 +177,24 @@ export const terrainFragment = /* glsl */ `
         float hollow = flute.g * 0.36 + crag.g * 0.30 + grain.g * 0.20 + mix(0.5, chip.g, near) * 0.14;
         vec3 rock = uRock.rgb * mix(vec3(0.62, 0.60, 0.60), vec3(1.30, 1.18, 1.04), smoothstep(0.30, 0.72, patches.g + (beds - 0.5) * 0.40 + (crag.r - 0.5) * 0.35));
         rock *= 0.45 + 1.0 * smoothstep(0.25, 0.80, hollow) * (0.72 + 0.4 * beds);
+        // Lava cracks into columns as it cools. Between two flows lies rubble, baked red
+        float lava = uBeds > 0.0 ? smoothstep(0.9, 0.7, uBeds) * smoothstep(0.22, 0.42, slant) : 0.0, columns = 0.0;
+        if (lava > 0.0) {
+          vec4 bundle = texture(uNoise, (ground + dir * vHeight * 0.07) / 0.0135);
+          vec4 column = texture(uNoise, (ground + dir * vHeight * 0.04) / 0.0044);
+          columns = (bundle.g - MEAN) * 1.5 + (column.g - MEAN) * 0.55;
+          float cracks = smoothstep(0.24, 0.60, bundle.g * 0.6 + column.g * 0.4);
+          vec3 basalt = uRock.rgb * vec3(0.80, 0.83, 0.88) * mix(0.32, 1.10, cracks) * (0.70 + 0.6 * patches.g);
+          float baked = smoothstep(0.56, 0.74, noise1(bed * 0.083 + 3.0)) * smoothstep(0.36, 0.58, patches.r * 0.6 + coarse.a * 0.4);
+          basalt = mix(basalt, vec3(0.128, 0.072, 0.048) * (0.35 + 0.8 * cracks), 0.75 * baked);
+          basalt = mix(basalt, vec3(0.200, 0.195, 0.160), 0.45 * smoothstep(0.50, 0.68, patches.b * 0.5 + grain.a * 0.5) * cracks);
+          rock = mix(rock, basalt, lava);
+        }
         // Scrub hangs on wherever it isn't too steep
         float hold = smoothstep(0.50, 0.68, patches.a + (crag.b - 0.5) * 0.5 - (slant - 0.35) * 0.9 + smoothstep(0.02, 0.07, vHeight) * 0.10);
         rock = mix(rock, vec3(0.040, 0.058, 0.024) * (0.55 + 1.1 * grain.b), hold);
         albedo = mix(albedo, rock, steep * close);
-        relief = mix(relief, ((flute.g - MEAN) * 2.4 + (crag.g - MEAN) * 1.9 + (grain.g - MEAN) * 0.55 + (chip.g - MEAN) * 0.12 * near + (beds - 0.5) * 0.7) * 0.001, steep);
+        relief = mix(relief, ((flute.g - MEAN) * 2.4 + (crag.g - MEAN) * 1.9 + (grain.g - MEAN) * 0.55 + (chip.g - MEAN) * 0.12 * near + (beds - 0.5) * 0.7 + columns * lava) * 0.001, steep);
       }
       // Photographs taken from above are stretched down any other cliff. Give it beds and
       // crags of its own, but not where it's all snow
