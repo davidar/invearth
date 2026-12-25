@@ -1,575 +1,368 @@
 import * as THREE from 'three';
-import { atmosphereShaderChunk } from './atmosphere.js';
+import { EARTH_RADIUS, latLonToPosition, positionToLatLon } from './geo.js';
+import { lightingShaderChunk, outputShaderChunk } from './atmosphere.js';
+import { MAPBOX_TOKEN, satelliteUrl, heightUrl, loadBitmap } from './mapbox.js';
 
-// Mapbox API configuration
-const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN || '';
+const MIN_ZOOM = 5;
+const MAX_ZOOM = 14;
+const VIEW_DISTANCE = 2500;  // km; beyond this the globe texture is sharp enough
+const SPLIT_FACTOR = 2.0;    // split a tile when nearer than this many tile widths
+const EXAGGERATION = 3;
+const SEGMENTS = 64;
+const MAX_REQUESTS = 12;     // tiles in flight
+const BUILDS_PER_FRAME = 3;
+const CACHE_SIZE = 500;      // tiles kept, including those not being drawn
 
-// Atmosphere uniforms (set by createTerrain)
-let atmosphereUniforms = null;
-
-// Earth radius in km (1 unit = 1 km)
-const EARTH_RADIUS = 6371;
-
-// Quadtree LOD configuration
-const MIN_ZOOM = 6;   // Coarsest level (largest tiles)
-const MAX_ZOOM = 14;  // Finest level (smallest tiles, near camera)
-
-// How far inside the globe surface to place terrain (km)
-// Needs enough gap to avoid z-fighting with globe at tile edges
-const TERRAIN_OFFSET = 8;
-
-// Subdivision threshold multiplier
-// Tile is subdivided if: distance < tileSize * SUBDIVISION_FACTOR
-// Higher = more aggressive subdivision = more tiles
-const SUBDIVISION_FACTOR = 3.0;
-
-// Maximum radius from camera to load terrain (km)
-const MAX_TERRAIN_RADIUS = 800;
-
-// Debug mode: use colored tiles instead of Mapbox
-const DEBUG_MODE = false;
-
-// Debug colors for each zoom level
-const DEBUG_COLORS = {
-  6: 0xffff00,  // Yellow
-  7: 0xff8800,  // Orange
-  8: 0x0000ff,  // Blue
-  9: 0x00ffff,  // Cyan
-  10: 0x00ff00, // Green
-  11: 0xff00ff, // Magenta
-  12: 0xff0000, // Red (highest detail)
-};
+const DEG = Math.PI / 180;
 
 /**
- * Creates multi-LOD terrain using quadtree subdivision
- * @param {Object} location - { lat, lon } camera position
- * @param {Object} atmoUniforms - atmosphere uniforms for shader
+ * Quadtree terrain, streamed around the camera.
+ *
+ * A tile is only replaced by its children once all four are ready, so detail
+ * sharpens in place and there are never holes or overlaps.
  */
-export async function createTerrain(location, atmoUniforms = null) {
-  atmosphereUniforms = atmoUniforms;
+export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
+  const group = new THREE.Group();
+  group.name = 'terrain';
 
-  if (!MAPBOX_TOKEN) {
-    console.warn('No Mapbox token provided. Set VITE_MAPBOX_TOKEN in .env');
-    return createPlaceholderTerrain(location);
-  }
+  const tiles = new Map();
+  let queue = [];
+  let decoded = [];
+  let inFlight = 0;
+  let frame = 0;
+  const lastPosition = new THREE.Vector3();
+  let dirty = true;
 
-  const { lat, lon } = location;
-  const terrainGroup = new THREE.Group();
-  terrainGroup.name = 'terrain-quadtree';
-
-  // Get leaf tiles from quadtree traversal
-  const leafTiles = getQuadtreeLeafTiles(lat, lon);
-  console.log(`Quadtree: ${leafTiles.length} leaf tiles`);
-
-  // Count tiles per zoom level
-  const zoomCounts = {};
-  for (const tile of leafTiles) {
-    zoomCounts[tile.z] = (zoomCounts[tile.z] || 0) + 1;
-  }
-  console.log('Tiles per zoom:', zoomCounts);
-
-  if (DEBUG_MODE) {
-    // Debug mode: create colored tiles without fetching
-    for (const tile of leafTiles) {
-      const tileMesh = createDebugTileMesh(tile);
-      if (tileMesh) {
-        terrainGroup.add(tileMesh);
-      }
-    }
-  } else {
-    // Normal mode: fetch Mapbox tiles
-    const tileData = await Promise.all(
-      leafTiles.map(tile => fetchTile(tile))
-    );
-
-    for (const tile of tileData) {
-      if (!tile.terrain || !tile.satellite) continue;
-
-      const tileMesh = createSphericalTileMesh(tile);
-      if (tileMesh) {
-        terrainGroup.add(tileMesh);
-      }
+  const roots = [];
+  if (MAPBOX_TOKEN) {
+    for (let y = 0; y < 2 ** MIN_ZOOM; y++) {
+      for (let x = 0; x < 2 ** MIN_ZOOM; x++) roots.push(getTile(MIN_ZOOM, x, y));
     }
   }
 
-  return terrainGroup;
-}
-
-/**
- * Traverse quadtree and return leaf tiles (tiles that won't be subdivided)
- */
-function getQuadtreeLeafTiles(cameraLat, cameraLon) {
-  const leafTiles = [];
-
-  // Start with coarse tiles covering the area
-  const startTiles = getStartingTiles(cameraLat, cameraLon, MIN_ZOOM);
-
-  // Process each starting tile recursively
-  for (const tile of startTiles) {
-    collectLeafTiles(tile, cameraLat, cameraLon, leafTiles);
-  }
-
-  return leafTiles;
-}
-
-/**
- * Get starting tiles at MIN_ZOOM that cover the terrain area
- */
-function getStartingTiles(centerLat, centerLon, zoom) {
-  const tiles = [];
-
-  // Convert max radius to degrees
-  const kmPerDegLat = 111.32;
-  const kmPerDegLon = 111.32 * Math.cos(centerLat * Math.PI / 180);
-  const radiusDegLat = MAX_TERRAIN_RADIUS / kmPerDegLat;
-  const radiusDegLon = MAX_TERRAIN_RADIUS / kmPerDegLon;
-
-  // Get bounding box in tile coordinates
-  const minTile = latLonToTile(centerLat + radiusDegLat, centerLon - radiusDegLon, zoom);
-  const maxTile = latLonToTile(centerLat - radiusDegLat, centerLon + radiusDegLon, zoom);
-
-  for (let y = minTile.y; y <= maxTile.y; y++) {
-    for (let x = minTile.x; x <= maxTile.x; x++) {
-      const bounds = getTileBounds(x, y, zoom);
-      const tileCenter = {
-        lat: (bounds.north + bounds.south) / 2,
-        lon: (bounds.east + bounds.west) / 2
+  function getTile(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    let tile = tiles.get(key);
+    if (!tile) {
+      const n = 2 ** z;
+      const latAt = (row) => Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) / DEG;
+      const lat = latAt(y + 0.5);
+      tile = {
+        key, z, x, y, n, latAt,
+        center: latLonToPosition(lat, ((x + 0.5) / n) * 360 - 180),
+        size: (40030 / n) * Math.cos(lat * DEG),
+        state: 'new', mesh: null, heights: null, lastUsed: 0, distance: 0, retryAt: 0,
       };
+      tiles.set(key, tile);
+    }
+    return tile;
+  }
 
-      // Only include tiles within max radius
-      const dist = haversineDistance(centerLat, centerLon, tileCenter.lat, tileCenter.lon);
-      if (dist < MAX_TERRAIN_RADIUS + getTileSizeKm(bounds)) {
-        tiles.push({ x, y, z: zoom, bounds });
+  function request(tile) {
+    tile.lastUsed = frame;
+    if (tile.state === 'new' && performance.now() >= tile.retryAt) queue.push(tile);
+  }
+
+  /** Mark what should be drawn; returns nothing, fills `visible` */
+  function select(tile, cameraPosition, visible) {
+    tile.distance = tile.center.distanceTo(cameraPosition);
+    if (tile.distance > VIEW_DISTANCE + tile.size) return;
+    request(tile);
+    if (tile.state !== 'ready') return;
+
+    if (tile.z < MAX_ZOOM && tile.distance < tile.size * SPLIT_FACTOR) {
+      const children = [0, 1, 2, 3].map((i) =>
+        getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1)));
+      for (const child of children) {
+        child.distance = child.center.distanceTo(cameraPosition);
+        request(child);
+      }
+      if (children.every((child) => child.state === 'ready')) {
+        for (const child of children) select(child, cameraPosition, visible);
+        return;
       }
     }
+    visible.add(tile);
   }
 
-  return tiles;
-}
-
-/**
- * Recursively collect leaf tiles - subdivide if close to camera
- */
-function collectLeafTiles(tile, cameraLat, cameraLon, leafTiles) {
-  const { x, y, z, bounds } = tile;
-
-  // Calculate distance from camera to tile center
-  const tileCenter = {
-    lat: (bounds.north + bounds.south) / 2,
-    lon: (bounds.east + bounds.west) / 2
-  };
-  const distance = haversineDistance(cameraLat, cameraLon, tileCenter.lat, tileCenter.lon);
-
-  // Calculate tile size in km
-  const tileSizeKm = getTileSizeKm(bounds);
-
-  // Skip if too far from camera
-  if (distance > MAX_TERRAIN_RADIUS + tileSizeKm) {
-    return;
-  }
-
-  // Decide whether to subdivide
-  // Subdivide if: close enough AND not at max zoom
-  const shouldSubdivide = z < MAX_ZOOM && distance < tileSizeKm * SUBDIVISION_FACTOR;
-
-  if (shouldSubdivide) {
-    // Get 4 child tiles at next zoom level
-    const children = getChildTiles(x, y, z);
-    for (const child of children) {
-      collectLeafTiles(child, cameraLat, cameraLon, leafTiles);
+  function pump() {
+    while (inFlight < MAX_REQUESTS && queue.length) {
+      const tile = queue.shift();
+      tile.state = 'loading';
+      inFlight++;
+      Promise.all([
+        loadBitmap(satelliteUrl(tile.z, tile.x, tile.y)),
+        // Open ocean has no height tiles: a 404 there just means sea level
+        loadBitmap(heightUrl(tile.z, tile.x, tile.y)).catch((error) => {
+          if (error.status === 404) return null;
+          throw error;
+        }),
+      ]).then(([satellite, height]) => {
+        decoded.push({ tile, satellite, height });
+      }).catch((error) => {
+        console.warn(`Tile ${tile.key} failed:`, error.message);
+        tile.state = 'new';
+        tile.retryAt = performance.now() + 10000;
+      }).finally(() => {
+        inFlight--;
+        pump();
+      });
     }
-  } else {
-    // This is a leaf tile - add it
-    leafTiles.push(tile);
   }
-}
 
-/**
- * Get the 4 child tiles of a parent tile
- */
-function getChildTiles(x, y, z) {
-  const childZoom = z + 1;
-  const childX = x * 2;
-  const childY = y * 2;
-
-  return [
-    { x: childX, y: childY, z: childZoom, bounds: getTileBounds(childX, childY, childZoom) },
-    { x: childX + 1, y: childY, z: childZoom, bounds: getTileBounds(childX + 1, childY, childZoom) },
-    { x: childX, y: childY + 1, z: childZoom, bounds: getTileBounds(childX, childY + 1, childZoom) },
-    { x: childX + 1, y: childY + 1, z: childZoom, bounds: getTileBounds(childX + 1, childY + 1, childZoom) },
-  ];
-}
-
-/**
- * Get approximate tile size in km
- */
-function getTileSizeKm(bounds) {
-  const latSpan = Math.abs(bounds.north - bounds.south);
-  const lonSpan = Math.abs(bounds.east - bounds.west);
-  const avgLat = (bounds.north + bounds.south) / 2;
-  const kmPerDegLon = 111.32 * Math.cos(avgLat * Math.PI / 180);
-  return Math.max(latSpan * 111.32, lonSpan * kmPerDegLon);
-}
-
-/**
- * Get lat/lon bounds for a tile
- */
-function getTileBounds(x, y, zoom) {
-  const n = Math.pow(2, zoom);
-
-  const west = (x / n) * 360 - 180;
-  const east = ((x + 1) / n) * 360 - 180;
-
-  const northRad = Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n)));
-  const southRad = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 1) / n)));
+  function evict(visible) {
+    if (tiles.size - roots.length <= CACHE_SIZE) return;
+    const idle = [...tiles.values()]
+      .filter((t) => t.z > MIN_ZOOM && t.state !== 'loading' && t.lastUsed < frame && !visible.has(t))
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    for (const tile of idle.slice(0, tiles.size - roots.length - CACHE_SIZE)) {
+      if (tile.mesh) {
+        group.remove(tile.mesh);
+        disposeMesh(tile.mesh);
+      }
+      tiles.delete(tile.key);
+    }
+  }
 
   return {
-    north: northRad * 180 / Math.PI,
-    south: southRad * 180 / Math.PI,
-    west,
-    east
+    group,
+
+    get isSettled() {
+      return !queue.length && !inFlight && !decoded.length;
+    },
+
+    update(camera) {
+      for (const { tile, satellite, height } of decoded.splice(0, BUILDS_PER_FRAME)) {
+        const heights = decodeHeights(height);
+        tile.mesh = buildMesh(tile, satellite, heights, uniforms, anisotropy);
+        tile.mesh.visible = false;
+        tile.heights = heights;
+        tile.state = 'ready';
+        group.add(tile.mesh);
+        dirty = true;
+      }
+
+      // Reselect when something arrived, when we've moved, or now and then
+      frame++;
+      const altitude = EARTH_RADIUS - camera.position.length();
+      const moved = camera.position.distanceTo(lastPosition) > Math.max(0.05, altitude * 0.02);
+      if (!dirty && !moved && frame % 60) return;
+      dirty = false;
+      lastPosition.copy(camera.position);
+
+      queue = [];
+      const visible = new Set();
+      for (const root of roots) select(root, camera.position, visible);
+      for (const tile of tiles.values()) {
+        if (tile.mesh) tile.mesh.visible = visible.has(tile);
+      }
+      queue.sort((a, b) => a.z - b.z || a.distance - b.distance);
+      pump();
+      evict(visible);
+    },
+
+    /** Height in km (exaggerated, as drawn) of the ground at a position */
+    getHeight(position) {
+      const { lat, lon } = positionToLatLon(position);
+      const mx = (lon + 180) / 360;
+      const my = (1 - Math.asinh(Math.tan(lat * DEG)) / Math.PI) / 2;
+      for (let z = MAX_ZOOM; z >= MIN_ZOOM; z--) {
+        const n = 2 ** z;
+        const x = Math.floor(mx * n);
+        const y = Math.floor(my * n);
+        const tile = tiles.get(`${z}/${x}/${y}`);
+        if (tile?.heights) return sampleHeight(tile.heights, mx * n - x, my * n - y);
+      }
+      return 0;
+    },
   };
 }
 
-/**
- * Haversine distance between two points in km
- */
-function haversineDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
+const HEIGHT_SIZE = 256;
+const heightCanvas = document.createElement('canvas');
+heightCanvas.width = heightCanvas.height = HEIGHT_SIZE;
+const heightCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
+
+/** Terrain-RGB to km above sea level, exaggerated. The seabed is left out. */
+function decodeHeights(bitmap) {
+  const heights = new Float32Array(HEIGHT_SIZE * HEIGHT_SIZE);
+  if (!bitmap) return heights;
+  heightCtx.drawImage(bitmap, 0, 0, HEIGHT_SIZE, HEIGHT_SIZE);
+  bitmap.close();
+  const { data } = heightCtx.getImageData(0, 0, HEIGHT_SIZE, HEIGHT_SIZE);
+  for (let i = 0; i < heights.length; i++) {
+    const metres = -10000 + (data[i * 4] * 65536 + data[i * 4 + 1] * 256 + data[i * 4 + 2]) * 0.1;
+    heights[i] = (Math.max(metres, 0) / 1000) * EXAGGERATION;
+  }
+  return heights;
 }
 
-/**
- * Creates a debug tile mesh with zoom-based color
- */
-function createDebugTileMesh(tile) {
-  const { bounds, z: zoom } = tile;
+/** Bilinear sample; pixel centres sit at (i + 0.5) / size */
+function sampleHeight(heights, u, v) {
+  const max = HEIGHT_SIZE - 1;
+  const x = Math.min(max, Math.max(0, u * HEIGHT_SIZE - 0.5));
+  const y = Math.min(max, Math.max(0, v * HEIGHT_SIZE - 0.5));
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const x1 = Math.min(max, x0 + 1);
+  const y1 = Math.min(max, y0 + 1);
+  const fx = x - x0;
+  const fy = y - y0;
+  const at = (i, j) => heights[j * HEIGHT_SIZE + i];
+  return (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy)
+       + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy;
+}
 
-  const baseRadius = EARTH_RADIUS - TERRAIN_OFFSET;
+/** Full-resolution slopes, so relief is crisper than the mesh carrying it */
+function createSlopeTexture(tile, heights) {
+  const n = HEIGHT_SIZE;
+  const data = new Uint8Array(n * n * 4);
+  const spacing = tile.size / n;
+  for (let y = 0; y < n; y++) {
+    const up = Math.max(0, y - 1);
+    const down = Math.min(n - 1, y + 1);
+    for (let x = 0; x < n; x++) {
+      const left = Math.max(0, x - 1);
+      const right = Math.min(n - 1, x + 1);
+      const east = (heights[y * n + right] - heights[y * n + left]) / ((right - left) * spacing);
+      const north = (heights[up * n + x] - heights[down * n + x]) / ((down - up) * spacing);
+      const len = Math.hypot(east, north, 1);
+      const i = (y * n + x) * 4;
+      data[i] = 128 - (east / len) * 127;
+      data[i + 1] = 128 - (north / len) * 127;
+      data[i + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, n, n);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
 
-  // Calculate tile center position
-  const centerLat = (bounds.north + bounds.south) / 2;
-  const centerLon = (bounds.east + bounds.west) / 2;
+// Every tile has the same topology: a grid with a skirt around the edge
+const { gridIndex, gridUv, rim } = (() => {
+  const row = SEGMENTS + 1;
+  const uv = [];
+  const index = [];
+  for (let j = 0; j < row; j++) {
+    for (let i = 0; i < row; i++) uv.push(i / SEGMENTS, j / SEGMENTS);
+  }
+  for (let j = 0; j < SEGMENTS; j++) {
+    for (let i = 0; i < SEGMENTS; i++) {
+      const a = j * row + i;
+      index.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
+    }
+  }
+  const rim = [];
+  for (let i = 0; i < SEGMENTS; i++) rim.push(i);
+  for (let j = 0; j < SEGMENTS; j++) rim.push(j * row + SEGMENTS);
+  for (let i = SEGMENTS; i > 0; i--) rim.push(SEGMENTS * row + i);
+  for (let j = SEGMENTS; j > 0; j--) rim.push(j * row);
+  rim.forEach((v, k) => {
+    uv.push(uv[v * 2], uv[v * 2 + 1]);
+    const next = (k + 1) % rim.length;
+    const s = row * row;
+    index.push(v, s + k, rim[next], rim[next], s + k, s + next);
+  });
+  return {
+    gridIndex: new THREE.BufferAttribute(new Uint16Array(index), 1),
+    gridUv: new THREE.BufferAttribute(new Float32Array(uv), 2),
+    rim,
+  };
+})();
 
-  const phi = (90 - centerLat) * (Math.PI / 180);
-  const theta = -centerLon * Math.PI / 180;
+const vertexShader = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPosition;
+  void main() {
+    vUv = uv;
+    vWorldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
 
-  const x = baseRadius * Math.sin(phi) * Math.sin(theta);
-  const y = baseRadius * Math.cos(phi);
-  const z = baseRadius * Math.sin(phi) * Math.cos(theta);
+const fragmentShader = /* glsl */ `
+  uniform sampler2D uSatellite;
+  uniform sampler2D uSlope;
+  varying vec2 vUv;
+  varying vec3 vWorldPosition;
+  ${lightingShaderChunk}
 
-  // Tile size based on zoom level
-  const tileSize = getTileSizeKm(bounds) / 4;
-  const geometry = new THREE.SphereGeometry(Math.max(tileSize, 5), 8, 8);
+  void main() {
+    vec3 toPoint = vWorldPosition - uCameraPosition;
+    float t = length(toPoint);
+    vec3 rd = toPoint / t;
+    vec3 dir = normalize(vWorldPosition);
 
-  const color = DEBUG_COLORS[zoom] || 0xffffff;
-  const material = new THREE.MeshBasicMaterial({
-    color: color,
+    vec3 east = normalize(vec3(-dir.z, 0.0, dir.x));
+    vec3 north = normalize(vec3(0.0, 1.0, 0.0) - dir * dir.y);
+    vec2 s = (texture2D(uSlope, vUv).rg * 255.0 - 128.0) / 127.0;
+    vec3 normal = normalize(east * s.x + north * s.y - dir * sqrt(max(1.0 - dot(s, s), 0.0)));
+
+    vec3 color = shadeGround(texture2D(uSatellite, vUv).rgb, normal, dir, rd);
+    gl_FragColor = vec4(applySky(color, rd, t), 1.0);
+    ${outputShaderChunk}
+  }
+`;
+
+function buildMesh(tile, satellite, heights, uniforms, anisotropy) {
+  const row = SEGMENTS + 1;
+  const positions = new Float32Array((row * row + rim.length) * 3);
+  const p = new THREE.Vector3();
+  const { center } = tile;
+
+  // Vertices are relative to the tile centre: float32 is too coarse for
+  // Earth-sized coordinates up close
+  for (let j = 0; j < row; j++) {
+    const lat = tile.latAt(tile.y + j / SEGMENTS);
+    for (let i = 0; i < row; i++) {
+      const lon = ((tile.x + i / SEGMENTS) / tile.n) * 360 - 180;
+      latLonToPosition(lat, lon, sampleHeight(heights, i / SEGMENTS, j / SEGMENTS), p);
+      p.sub(center).toArray(positions, (j * row + i) * 3);
+    }
+  }
+
+  // Skirt: drop the rim outwards, i.e. down
+  const depth = Math.max(0.05, tile.size * 0.02);
+  rim.forEach((v, k) => {
+    p.fromArray(positions, v * 3).add(center);
+    p.setLength(p.length() + depth).sub(center).toArray(positions, (row * row + k) * 3);
+  });
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', gridUv);
+  geometry.setIndex(gridIndex);
+
+  const texture = new THREE.Texture(satellite);
+  texture.flipY = false;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  texture.onUpdate = () => { satellite.close(); texture.onUpdate = null; };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      ...uniforms,
+      uSatellite: { value: texture },
+      uSlope: { value: createSlopeTexture(tile, heights) },
+    },
+    vertexShader,
+    fragmentShader,
     side: THREE.DoubleSide,
   });
 
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.set(x, y, z);
-  mesh.name = `debug-tile-${tile.x}-${tile.y}-z${zoom}`;
-
+  mesh.position.copy(center);
+  mesh.name = `tile-${tile.key}`;
   return mesh;
 }
 
-/**
- * Creates a spherical tile mesh - vertices on the INSIDE of the sphere
- */
-function createSphericalTileMesh(tileData) {
-  const { bounds, terrain, satellite, z: zoom } = tileData;
-
-  // Segments per tile - more for higher zoom (more detail)
-  const segments = Math.min(64, Math.max(16, Math.pow(2, zoom - 6)));
-
-  // Create geometry
-  const geometry = new THREE.BufferGeometry();
-
-  const vertices = [];
-  const uvs = [];
-  const indices = [];
-
-  // Get heightmap data
-  const heightCanvas = document.createElement('canvas');
-  heightCanvas.width = terrain.width;
-  heightCanvas.height = terrain.height;
-  const heightCtx = heightCanvas.getContext('2d');
-  heightCtx.drawImage(terrain, 0, 0);
-  const heightData = heightCtx.getImageData(0, 0, terrain.width, terrain.height);
-  const heightPixels = heightData.data;
-
-  // Base radius for terrain
-  const baseRadius = EARTH_RADIUS - TERRAIN_OFFSET;
-
-  // Generate vertices on sphere surface
-  for (let j = 0; j <= segments; j++) {
-    for (let i = 0; i <= segments; i++) {
-      const u = i / segments;
-      const v = j / segments;
-
-      // Interpolate lat/lon within tile bounds
-      const lat = bounds.north + (bounds.south - bounds.north) * v;
-      const lon = bounds.west + (bounds.east - bounds.west) * u;
-
-      // Sample heightmap
-      const px = Math.floor(u * (terrain.width - 1));
-      const py = Math.floor(v * (terrain.height - 1));
-      const pixelIndex = (py * terrain.width + px) * 4;
-
-      const r = heightPixels[pixelIndex];
-      const g = heightPixels[pixelIndex + 1];
-      const b = heightPixels[pixelIndex + 2];
-
-      // Decode Mapbox terrain-RGB to elevation in meters
-      const elevationMeters = -10000 + ((r * 256 * 256 + g * 256 + b) * 0.1);
-
-      // Convert to km with exaggeration, clamp ocean depth
-      const clampedElevation = elevationMeters < 0 ? Math.max(elevationMeters, -50) : elevationMeters;
-      const elevationKm = (clampedElevation / 1000) * 3; // 3x exaggeration
-
-      // INVERTED WORLD: Subtract elevation to bring higher terrain closer to center
-      const radius = baseRadius - elevationKm;
-
-      // Convert lat/lon to spherical coordinates
-      const phi = (90 - lat) * (Math.PI / 180);
-      const theta = -lon * Math.PI / 180;
-
-      // Spherical to Cartesian (THREE.js convention)
-      const x = radius * Math.sin(phi) * Math.sin(theta);
-      const y = radius * Math.cos(phi);
-      const z = radius * Math.sin(phi) * Math.cos(theta);
-
-      vertices.push(x, y, z);
-      uvs.push(u, 1 - v);
-    }
-  }
-
-  // Generate indices
-  for (let j = 0; j < segments; j++) {
-    for (let i = 0; i < segments; i++) {
-      const a = j * (segments + 1) + i;
-      const b = a + 1;
-      const c = a + (segments + 1);
-      const d = c + 1;
-
-      indices.push(a, c, b);
-      indices.push(b, c, d);
-    }
-  }
-
-  // Add skirt geometry
-  const skirtData = generateSkirt(vertices, indices, segments);
-
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(
-    [...vertices, ...skirtData.vertices], 3
-  ));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(
-    [...uvs, ...skirtData.uvs], 2
-  ));
-  geometry.setIndex([...indices, ...skirtData.indices]);
-
-  geometry.computeVertexNormals();
-
-  // Create texture from satellite imagery
-  const satCanvas = document.createElement('canvas');
-  satCanvas.width = satellite.width;
-  satCanvas.height = satellite.height;
-  const satCtx = satCanvas.getContext('2d');
-  satCtx.drawImage(satellite, 0, 0);
-
-  const texture = new THREE.CanvasTexture(satCanvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-
-  let material;
-
-  if (atmosphereUniforms) {
-    // Use atmospheric scattering shader
-    material = new THREE.ShaderMaterial({
-      uniforms: {
-        map: { value: texture },
-        ...atmosphereUniforms
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vWorldPosition;
-
-        void main() {
-          vUv = uv;
-          vec4 worldPos = modelMatrix * vec4(position, 1.0);
-          vWorldPosition = worldPos.xyz;
-          gl_Position = projectionMatrix * viewMatrix * worldPos;
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D map;
-        ${atmosphereShaderChunk}
-
-        varying vec2 vUv;
-        varying vec3 vWorldPosition;
-
-        void main() {
-          vec4 texColor = texture2D(map, vUv);
-          vec3 finalColor = applyAtmosphere(texColor.rgb, vWorldPosition);
-          gl_FragColor = vec4(finalColor, texColor.a);
-        }
-      `,
-      side: THREE.DoubleSide,
-    });
-  } else {
-    // Fallback to basic material
-    material = new THREE.MeshBasicMaterial({
-      map: texture,
-      side: THREE.DoubleSide,
-    });
-  }
-
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = `tile-${tileData.x}-${tileData.y}-z${zoom}`;
-
-  return mesh;
-}
-
-/**
- * Generate skirt geometry to hide seams between tiles
- */
-function generateSkirt(mainVertices, mainIndices, segments) {
-  const vertices = [];
-  const uvs = [];
-  const indices = [];
-
-  const skirtDepth = 0.5; // km
-  const vertexCount = mainVertices.length / 3;
-
-  const getVertex = (idx) => ({
-    x: mainVertices[idx * 3],
-    y: mainVertices[idx * 3 + 1],
-    z: mainVertices[idx * 3 + 2]
-  });
-
-  const extendOutward = (v) => {
-    const len = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-    const scale = (len + skirtDepth) / len;
-    return { x: v.x * scale, y: v.y * scale, z: v.z * scale };
-  };
-
-  const edges = [
-    Array.from({ length: segments + 1 }, (_, i) => i),
-    Array.from({ length: segments + 1 }, (_, i) => segments * (segments + 1) + i),
-    Array.from({ length: segments + 1 }, (_, j) => j * (segments + 1)),
-    Array.from({ length: segments + 1 }, (_, j) => j * (segments + 1) + segments),
-  ];
-
-  let skirtVertexOffset = vertexCount;
-
-  for (const edge of edges) {
-    const edgeStart = vertices.length / 3;
-
-    for (const idx of edge) {
-      const v = getVertex(idx);
-      const extended = extendOutward(v);
-
-      vertices.push(v.x, v.y, v.z);
-      uvs.push(0.5, 0.5);
-
-      vertices.push(extended.x, extended.y, extended.z);
-      uvs.push(0.5, 0.5);
-    }
-
-    for (let i = 0; i < edge.length - 1; i++) {
-      const a = edgeStart + i * 2;
-      const b = edgeStart + i * 2 + 1;
-      const c = edgeStart + (i + 1) * 2;
-      const d = edgeStart + (i + 1) * 2 + 1;
-
-      indices.push(skirtVertexOffset + a, skirtVertexOffset + b, skirtVertexOffset + c);
-      indices.push(skirtVertexOffset + c, skirtVertexOffset + b, skirtVertexOffset + d);
-    }
-  }
-
-  return { vertices, uvs, indices };
-}
-
-/**
- * Convert lat/lon to tile coordinates
- */
-function latLonToTile(lat, lon, zoom) {
-  const n = Math.pow(2, zoom);
-  const x = Math.floor((lon + 180) / 360 * n);
-  const latRad = lat * Math.PI / 180;
-  const y = Math.floor((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2 * n);
-  return { x: Math.max(0, Math.min(n - 1, x)), y: Math.max(0, Math.min(n - 1, y)), z: zoom };
-}
-
-/**
- * Fetch heightmap and satellite imagery for a tile
- */
-async function fetchTile(tile) {
-  const { x, y, z } = tile;
-
-  const terrainUrl = `https://api.mapbox.com/v4/mapbox.terrain-rgb/${z}/${x}/${y}.pngraw?access_token=${MAPBOX_TOKEN}`;
-  const satelliteUrl = `https://api.mapbox.com/v4/mapbox.satellite/${z}/${x}/${y}@2x.jpg?access_token=${MAPBOX_TOKEN}`;
-
-  try {
-    const [terrainImg, satelliteImg] = await Promise.all([
-      loadImage(terrainUrl),
-      loadImage(satelliteUrl),
-    ]);
-
-    return {
-      ...tile,
-      terrain: terrainImg,
-      satellite: satelliteImg,
-    };
-  } catch (error) {
-    console.warn(`Failed to load tile ${z}/${x}/${y}:`, error);
-    return { ...tile, terrain: null, satellite: null };
-  }
-}
-
-/**
- * Load an image and return it
- */
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = url;
-  });
-}
-
-/**
- * Placeholder terrain when no Mapbox token available
- */
-function createPlaceholderTerrain(location) {
-  const { lat, lon } = location;
-
-  const geometry = new THREE.SphereGeometry(
-    EARTH_RADIUS - TERRAIN_OFFSET,
-    32, 32,
-    (lon - 5) * Math.PI / 180 + Math.PI,
-    10 * Math.PI / 180,
-    (90 - lat - 5) * Math.PI / 180,
-    10 * Math.PI / 180
-  );
-
-  const material = new THREE.MeshStandardMaterial({
-    color: 0x8b7355,
-    side: THREE.BackSide,
-  });
-
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'terrain-placeholder';
-
-  return mesh;
+function disposeMesh(mesh) {
+  mesh.geometry.dispose();
+  mesh.material.uniforms.uSatellite.value.dispose();
+  mesh.material.uniforms.uSlope.value.dispose();
+  mesh.material.dispose();
 }

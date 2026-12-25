@@ -12,20 +12,10 @@ An art piece showing Earth from the inside - standing on a sphere looking outwar
 - We look OUTWARD at the inner surface of the sphere (the "ground" curves up around us)
 - Globe uses `BackSide` rendering so we see the texture from inside
 
-### CRITICAL: Radius and "Altitude" in Inverted World
-**This is confusing - pay attention!**
-- Globe surface is at `EARTH_RADIUS` (6371 km)
-- Objects INSIDE the sphere have `radius = EARTH_RADIUS - offset`
-- **LARGER offset = SMALLER radius = CLOSER to center = HIGHER altitude**
-- **SMALLER offset = LARGER radius = CLOSER to globe surface = LOWER altitude**
-
-Example with TERRAIN_OFFSET=8 and camera at 10km offset:
-- Globe: radius 6371 (the outer shell we're inside)
-- Terrain: radius 6363 (8km inside globe)
-- Camera: radius 6361 (10km inside globe, 2km "above" terrain)
-- Camera has LARGER offset, so it's CLOSER to center, so it's ABOVE terrain ✓
-
-**Common mistake**: Thinking "smaller offset = higher up". NO! Smaller offset = larger radius = closer to globe = underground!
+### Radius and Altitude
+- 1 unit = 1 km. Sea level is `EARTH_RADIUS` (6371); `altitude = EARTH_RADIUS - |position|`
+- **Higher altitude = SMALLER radius = closer to the centre**
+- Conversions live in `src/lib/geo.js`; use those rather than redoing the trig
 
 ### Coordinate Conversions
 ```javascript
@@ -42,43 +32,40 @@ z = radius * Math.sin(phi) * Math.cos(theta)
 position.setFromSphericalCoords(radius, phi, theta)
 
 // Local directions at a point
-up = position.normalize().negate()  // toward center
-east = up.cross(worldNorth).normalize()
-north = east.cross(up).normalize()
+dir = position.normalize()          // outward, i.e. down
+up = -dir
+east = normalize(-dir.z, 0, dir.x)  // negating lon mirrors the world, so NOT up x north
+north = normalize(worldNorth - dir * dir.y)
 ```
 
-### Terrain System (Quadtree LOD)
-- Uses quadtree subdivision: coarse tiles (z6) far away, subdivides to fine tiles (z14) near camera
-- Subdivision rule: if `distance < tileSize * SUBDIVISION_FACTOR`, subdivide into 4 children
-- Current settings: MIN_ZOOM=6, MAX_ZOOM=14, SUBDIVISION_FACTOR=3.0, TERRAIN_OFFSET=8km
-- Only renders leaf tiles (no overlap, no z-fighting between LOD levels)
-- Fetches Mapbox terrain-RGB (heightmap) and satellite tiles
-- Each tile is a spherical mesh curving to match inside of globe
-- Skirts on tile edges hide seams between adjacent tiles
-- Camera at 10km offset (2km above terrain) for good detail view
+### Lighting (src/lib/atmosphere.js)
+- One GLSL chunk, `lightingShaderChunk`, is shared by globe and terrain so they match:
+  `shadeGround()` lights a surface, then `applySky()` puts clouds and air in front of it
+- Air is real Rayleigh + Mie with exponential falloff, ray-marched. A ray that looks up crosses
+  the empty middle of the world, so the near and far stretches of air are integrated separately
+- Sunlight is a parallel beam travelling ALONG `uSunDirection`; `dot(dir, uSunDirection)` is the
+  cosine of the sun's zenith angle. There is deliberately no sun disc
+- "Earthshine": the night side is lit by the bright hemisphere hanging over it
+- `VIEW_DENSITY` thins the air for viewing (real density hides too much land)
+- Everything is computed in linear light. Shaders must end with `outputShaderChunk`
+  (tone mapping + sRGB); without it the picture comes out far too dark
+- Texture lookups that need derivatives must stay outside branches; use `sampleWrapped()` for
+  equirectangular maps or there's a seam at the date line
 
-### Elevation
-- Mapbox terrain-RGB decoded: `elevation = -10000 + (R*256*256 + G*256 + B) * 0.1`
-- Ocean has negative elevation, land positive
-- Currently 3x exaggeration, ocean depth clamped to -50m to prevent deep chasms
-- Positive Z on terrain mesh = toward sphere center = "up" in inverted world
+### Globe (src/lib/globe.js)
+- The mesh only covers the screen; the shader intersects each ray with a perfect sphere
+- Mapbox z3 imagery stays in Web Mercator and is reprojected in the shader; Blue Marble fills in
+  beyond 85 degrees, and stands in for everything when there's no Mapbox token
+- Drawn last at the far plane, so terrain always wins and nothing z-fights
 
-### Atmospheric Scattering (Thin Shell Model)
-- Atmosphere modeled as thin shell clinging to inner surface (not filling entire sphere)
-- Path length calculated via ray-sphere intersection for inner/outer atmosphere bounds
-- Maximum haze at "horizon" angles (tangent path through shell)
-- Clearer for overhead distant terrain (path: local atmo → void → remote atmo)
-- Atmosphere color shifts from blue (day) to dark (night) based on sun position
-
-### Day/Night Lighting
-- `uSunDirection` uniform controls which parts are lit
-- Globe blends between day texture (Mapbox satellite) and night texture (city lights)
-- Night lights from Solar System Scope (CC BY 4.0): `public/textures/earth_nightmap.jpg`
-- Day factor calculated as `smoothstep(-0.1, 0.2, dot(surfaceNormal, sunDirection))`
-- **IMPORTANT**: Atmosphere scattering uses BOTH local and remote day factors
-  - Local atmosphere (near camera) contributes blue scatter even when viewing night side
-  - This prevents the night side from "punching a hole" through the atmosphere
-  - Combined factor = average of local and remote day factors
+### Terrain (src/lib/terrain.js)
+- Quadtree z5-z14, streamed around the camera out to 2500 km
+- Split when `distance < size * SPLIT_FACTOR`; a tile is replaced only once all 4 children are
+  ready, so there are no holes or overlaps. LRU cache of 500 tiles
+- Terrain-RGB 404s mean open ocean (sea level), not failure
+- 3x vertical exaggeration, seabed flattened to sea level
+- Vertices are relative to the tile centre because float32 is too coarse at Earth scale
+- Slope textures hold relief at full heightmap resolution; the mesh is 64x64
 
 ### Camera Animation System
 - Keyframe-based camera flythrough in `src/lib/cameraAnimation.js`
@@ -86,7 +73,7 @@ north = east.cross(up).normalize()
 - Much simpler than pitch/yaw: just specify where to look, math handles the rest
 - Smooth interpolation between keyframes using lerp for position and lookAt target
 - Easing via smoothstep function for natural acceleration/deceleration
-- Controls: Space (play/pause), R (reset), V (record), 1-7 (jump to keyframe)
+- Controls: Space (play/pause), R (reset), V (record), 1-7 (jump to keyframe); flying or dragging takes over from the tour
 - Default tour: Australia → rise → Asia (night) → N.America → S.America → Antarctica → return
 
 ### Video Recording
@@ -95,35 +82,24 @@ north = east.cross(up).normalize()
 - Automatically resets to start, plays animation, stops and downloads when cycle completes
 - Canvas captured at 60fps via `captureStream()`
 
-### Atmosphere at High Altitude
-- Atmosphere shell: inner radius = EARTH_RADIUS - 50km, outer radius = EARTH_RADIUS
-- When camera is INSIDE inner radius (altitude > 50km), it's in the "void" above atmosphere
-- Shader handles three cases: camera in void, camera in atmosphere, camera outside globe
-- At high altitude, rays pass through atmosphere shell on far side only
-- This prevents fog from becoming opaque wall when flying high
-
 ## File Structure
-- `src/main.js` - Scene setup, camera positioning, lighting config
-- `src/lib/terrain.js` - Quadtree LOD terrain with Mapbox tiles
-- `src/lib/globe.js` - Inverted sphere with day/night textures (Mapbox satellite + night lights)
-- `src/lib/controls.js` - WASD movement + click-and-drag mouselook
-- `src/lib/atmosphere.js` - Shader-based atmospheric scattering + day/night lighting
-- `src/lib/cameraAnimation.js` - Keyframe-based camera flythrough animation
-- `src/lib/recorder.js` - WebM video recording using MediaRecorder API
+- `src/main.js` - Setup, keyboard shortcuts, render loop
+- `src/lib/geo.js` - Lat/lon/altitude conversions
+- `src/lib/atmosphere.js` - Shared lighting shader: sun, air, clouds, city lights; sun position
+- `src/lib/globe.js` - The whole-Earth backdrop
+- `src/lib/terrain.js` - Streaming quadtree terrain
+- `src/lib/mapbox.js` - Tile URLs and image loading
+- `src/lib/controls.js` - Drag look, WASD, altitude
+- `src/lib/cameraAnimation.js` - Keyframed tour
+- `src/lib/recorder.js` - WebM recording
 
 ## Gotchas & Lessons Learned
-1. **Offset vs altitude confusion**: LARGER offset = HIGHER altitude (closer to center). See "CRITICAL" section above.
-2. **THREE.js spherical coords**: x = r*sin(φ)*sin(θ), z = r*sin(φ)*cos(θ). Don't swap them!
-3. **Globe clipping**: Terrain must be several km inside globe surface or they z-fight
-4. **Elevation direction**: In inverted world, SUBTRACT elevation from radius (higher terrain = smaller radius = closer to center)
-5. **Pointer lock**: Doesn't work reliably in Flatpak Chrome - use click-and-drag instead
-6. **Tile coordinate system**: Tile Y increases SOUTHWARD (opposite of lat)
-7. **Color consistency**: Use same imagery source (Mapbox) for both globe and terrain tiles
-8. **Material consistency**: Both globe and terrain use MeshBasicMaterial (no lighting) for consistent brightness
-9. **Ring-based LOD causes z-fighting**: Use quadtree instead - tiles replace parents, never overlap
-10. **Day/night atmosphere**: When viewing night side from day side, atmosphere must account for BOTH ends of the path. Local sunlit atmosphere still scatters blue even when looking at dark terrain.
-11. **Camera orientation**: Use lookAt targeting (specify a lat/lon to look at) instead of pitch/yaw. Much easier to reason about and less error-prone.
-12. **Web Mercator polar holes**: Mapbox tiles only cover ~85° latitude. Pre-fill polar regions with appropriate colors (white for Antarctica, bluish-white for Arctic) before conversion.
+1. **THREE.js spherical coords**: x = r*sin(φ)*sin(θ), z = r*sin(φ)*cos(θ). Don't swap them!
+2. **Pointer lock**: unreliable in Flatpak Chrome - use click-and-drag instead
+3. **Tile Y increases SOUTHWARD** (opposite of lat)
+4. **Camera orientation**: aim with lookAt at a lat/lon rather than pitch/yaw
+5. **Testing**: `window.invearth` exposes the internals in dev. Occluded browser windows are
+   throttled to 1 fps, so measure in headless Chrome: `--headless=new --use-angle=gl-egl`
 
 ## Current Location
 Cape Otway Lighthouse, Victoria, Australia
@@ -131,14 +107,8 @@ Cape Otway Lighthouse, Victoria, Australia
 - lon: 143.5105863
 
 ## Potential Next Steps
-- ~~Foveated/multi-zoom terrain~~ ✓ Done (quadtree LOD)
-- ~~Movement controls~~ ✓ Done (WASD + Q/E altitude + mouselook)
-- ~~Atmosphere rendering~~ ✓ Done (shader-based thin shell scattering)
-- ~~Time of day lighting~~ ✓ Done (day/night with city lights)
-- ~~Camera flythrough animation~~ ✓ Done (keyframe-based tour of the globe)
-- Dynamic tile loading as you move
-- Clouds layer
-- Animated day/night cycle (sun rotation over time)
+- Clouds with volume, and shadows cast by mountains
+- More tours (Himalaya looking into Tibet is spectacular)
 
 ## Environment
 - Mapbox token in `.env` as `VITE_MAPBOX_TOKEN`

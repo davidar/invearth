@@ -12,24 +12,27 @@ Built with Three.js, using real satellite imagery from Mapbox and NASA night lig
 
 ## Features
 
-- **Inverted globe** - Earth rendered from the inside, with proper spherical geometry
-- **Day/night lighting** - Sunlit terrain blends into city lights on the dark side
-- **Atmospheric scattering** - Blue haze at the horizon, clear overhead
-- **LOD terrain** - Quadtree-based level-of-detail for smooth performance
-- **Animated flythrough** - Pre-programmed camera tour of the globe
-- **Video recording** - Export WebM videos of the animation
+- **Inside-out Earth** - Continents, oceans and weather curving up and over your head
+- **Real atmosphere** - Rayleigh and Mie scattering, reddening towards sunset
+- **Clouds** - With shadows on the ground, and sharp enough to fly through
+- **Day and night** - City lights on the dark side, faintly lit by the bright half of the world above
+- **Terrain everywhere** - Detail streams in wherever you fly
+- **Time** - Run the sun around the world, or put it where it is right now
+- **Animated tour** - With WebM video export
 
 ## Controls
 
 | Key | Action |
 |-----|--------|
-| **WASD** | Move forward/back/left/right |
-| **Q/E** | Move up/down |
-| **Click + Drag** | Look around |
-| **Space** | Play/pause animation |
-| **1-7** | Jump to keyframe |
-| **R** | Reset to start |
-| **V** | Record one animation cycle |
+| **WASD** / arrows | Fly (faster when higher) |
+| **Q/E** or wheel | Up/down |
+| **Drag** | Look around |
+| **Space** | Play/pause the tour |
+| **1-7** | Jump to a view |
+| **R** | Back to the start |
+| **T** | Start/stop time |
+| **N** | Put the sun where it is now |
+| **V** | Record one lap of the tour |
 
 ## Run Locally
 
@@ -48,7 +51,7 @@ echo "VITE_MAPBOX_TOKEN=your_token_here" > .env
 npm run dev
 ```
 
-Get a free Mapbox token at [mapbox.com](https://www.mapbox.com/).
+Get a free Mapbox token at [mapbox.com](https://www.mapbox.com/). Without one you still get the globe, clouds and lights, but no detailed terrain.
 
 ## Deploy to GitHub Pages
 
@@ -70,7 +73,7 @@ The repo includes a GitHub Actions workflow for automatic deployment:
 ## Credits
 
 - Satellite imagery: [Mapbox](https://www.mapbox.com/)
-- Night lights: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0)
+- Clouds and night lights: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0)
 - Concept inspired by Dyson sphere visualizations and inverted world art
 
 ## Author

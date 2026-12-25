@@ -1,210 +1,122 @@
 import * as THREE from 'three';
+import { EARTH_RADIUS } from './geo.js';
+
+const LOOK_SPEED = 0.003;
+const MAX_PITCH = Math.PI / 2 - 0.02;
+const MIN_CLEARANCE = 0.3; // km above the ground
+const MAX_ALTITUDE = 5000;
+const FLIGHT_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE',
+  'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
+]);
 
 /**
- * Click-and-drag mouselook + WASD movement controls for inverted sphere
- * Works without pointer lock (Flatpak compatible)
+ * Drag to look, WASD to fly along the surface, Q/E or the wheel for altitude.
+ * Everything is derived from the camera each time, so it can take over from the
+ * tour at any moment. (No pointer lock: it's unreliable in Flatpak Chrome.)
  */
-export function setupControls(camera, domElement) {
-  let isDragging = false;
-  let prevX = 0;
-  let prevY = 0;
+export function setupControls(camera, element, { getGroundHeight = () => 0, onTakeOver } = {}) {
+  const keys = new Set();
+  let pointer = null;
+  let climb = 0; // pending altitude change from the wheel, in e-folds
 
-  // Track cumulative pitch to clamp it
-  let pitch = 0;
-  const maxPitch = Math.PI / 2 - 0.01;
-
-  // Sensitivity
-  const sensitivity = 0.003;
-
-  // Movement settings
-  const moveSpeed = 0.1; // km per frame at 60fps
-  const altitudeSpeed = 0.05; // km per frame
-
-  // Track camera's current radius (altitude)
-  let cameraRadius = camera.position.length();
-
-  // Store the "up" direction (toward sphere center, set by main.js)
-  const upVector = camera.up.clone();
-
-  // Track pressed keys
-  const keys = {
-    forward: false,  // W
-    backward: false, // S
-    left: false,     // A
-    right: false,    // D
-    up: false,       // Q
-    down: false,     // E
-  };
-
-  // Temp quaternions for rotation
-  const yawQuat = new THREE.Quaternion();
-  const pitchQuat = new THREE.Quaternion();
-  const rightVector = new THREE.Vector3();
-
-  function onMouseDown(event) {
-    if (event.button === 0) { // Left click
-      isDragging = true;
-      prevX = event.clientX;
-      prevY = event.clientY;
-      domElement.style.cursor = 'grabbing';
-    }
-  }
-
-  function onMouseUp(event) {
-    if (event.button === 0) {
-      isDragging = false;
-      domElement.style.cursor = 'grab';
-    }
-  }
-
-  function onMouseMove(event) {
-    if (!isDragging) return;
-
-    const movementX = event.clientX - prevX;
-    const movementY = event.clientY - prevY;
-    prevX = event.clientX;
-    prevY = event.clientY;
-
-    // Yaw: rotate around the up vector (toward center)
-    yawQuat.setFromAxisAngle(upVector, movementX * sensitivity);
-    camera.quaternion.premultiply(yawQuat);
-
-    // Calculate new pitch and clamp it
-    const newPitch = pitch + movementY * sensitivity;
-    if (Math.abs(newPitch) < maxPitch) {
-      pitch = newPitch;
-
-      // Get camera's right vector for pitch rotation
-      rightVector.set(1, 0, 0).applyQuaternion(camera.quaternion);
-
-      // Pitch: rotate around the right vector
-      pitchQuat.setFromAxisAngle(rightVector, movementY * sensitivity);
-      camera.quaternion.premultiply(pitchQuat);
-    }
-
-    // Keep camera up vector consistent
-    camera.up.copy(upVector);
-  }
-
-  function onMouseLeave() {
-    isDragging = false;
-    domElement.style.cursor = 'grab';
-  }
-
-  function onKeyDown(event) {
-    switch (event.code) {
-      case 'KeyW': keys.forward = true; break;
-      case 'KeyS': keys.backward = true; break;
-      case 'KeyA': keys.left = true; break;
-      case 'KeyD': keys.right = true; break;
-      case 'KeyQ': keys.up = true; break;
-      case 'KeyE': keys.down = true; break;
-    }
-  }
-
-  function onKeyUp(event) {
-    switch (event.code) {
-      case 'KeyW': keys.forward = false; break;
-      case 'KeyS': keys.backward = false; break;
-      case 'KeyA': keys.left = false; break;
-      case 'KeyD': keys.right = false; break;
-      case 'KeyQ': keys.up = false; break;
-      case 'KeyE': keys.down = false; break;
-    }
-  }
-
-  // Set initial cursor
-  domElement.style.cursor = 'grab';
-
-  // Set up event listeners
-  domElement.addEventListener('mousedown', onMouseDown);
-  document.addEventListener('mouseup', onMouseUp);
-  document.addEventListener('mousemove', onMouseMove);
-  domElement.addEventListener('mouseleave', onMouseLeave);
-  document.addEventListener('keydown', onKeyDown);
-  document.addEventListener('keyup', onKeyUp);
-
-  // Update info text
-  const info = document.getElementById('info');
-  if (info) {
-    info.textContent = 'WASD to move, Q/E for altitude, drag to look';
-  }
-
-  // Temp vectors for movement calculations
+  const up = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const right = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+
+  function readFrame() {
+    up.copy(camera.position).normalize().negate();
+    right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    right.addScaledVector(up, -right.dot(up)).normalize();
+    forward.crossVectors(up, right);
+  }
+
+  function rotate(vector, angle) {
+    camera.quaternion.premultiply(quat.setFromAxisAngle(vector, angle)).normalize();
+  }
+
+  element.style.cursor = 'grab';
+  element.style.touchAction = 'none';
+
+  element.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || pointer) return;
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    element.setPointerCapture(event.pointerId);
+    element.style.cursor = 'grabbing';
+    onTakeOver?.();
+  });
+
+  element.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== pointer?.id) return;
+    const dx = event.clientX - pointer.x;
+    const dy = event.clientY - pointer.y;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+
+    readFrame();
+    rotate(up, dx * LOOK_SPEED);
+    readFrame();
+    const look = camera.getWorldDirection(axis);
+    const pitch = Math.asin(THREE.MathUtils.clamp(look.dot(up), -1, 1));
+    const target = THREE.MathUtils.clamp(pitch + dy * LOOK_SPEED, -MAX_PITCH, MAX_PITCH);
+    rotate(right, target - pitch);
+  });
+
+  const release = (event) => {
+    if (event.pointerId !== pointer?.id) return;
+    pointer = null;
+    element.style.cursor = 'grab';
+  };
+  element.addEventListener('pointerup', release);
+  element.addEventListener('pointercancel', release);
+
+  element.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    climb += THREE.MathUtils.clamp(event.deltaY, -100, 100) * 0.002;
+    onTakeOver?.();
+  }, { passive: false });
+
+  document.addEventListener('keydown', (event) => {
+    if (!FLIGHT_KEYS.has(event.code) || event.ctrlKey || event.metaKey || event.altKey) return;
+    keys.add(event.code);
+    onTakeOver?.();
+  });
+  document.addEventListener('keyup', (event) => keys.delete(event.code));
+  window.addEventListener('blur', () => keys.clear());
+
+  const pressed = (...codes) => (codes.some((code) => keys.has(code)) ? 1 : 0);
 
   return {
-    update() {
-      // Check if any movement keys are pressed
-      const isMoving = keys.forward || keys.backward || keys.left || keys.right || keys.up || keys.down;
-      if (!isMoving) return;
+    update(dt) {
+      const ahead = pressed('KeyW', 'ArrowUp') - pressed('KeyS', 'ArrowDown');
+      const across = pressed('KeyD', 'ArrowRight') - pressed('KeyA', 'ArrowLeft');
+      const rise = pressed('KeyQ') - pressed('KeyE');
+      if (!ahead && !across && !rise && Math.abs(climb) < 1e-4) return;
 
-      // Get camera's forward direction (where it's looking)
-      camera.getWorldDirection(forward);
+      // Speeds scale with height above ground, so every altitude feels alike
+      let altitude = EARTH_RADIUS - camera.position.length();
+      const clearance = Math.max(MIN_CLEARANCE, altitude - getGroundHeight(camera.position));
 
-      // Get current up vector (toward center from current position)
-      upVector.copy(camera.position).normalize().negate();
+      if (ahead || across) {
+        readFrame();
+        const heading = forward.multiplyScalar(ahead).addScaledVector(right, across).normalize();
+        // Turn position and view together about the centre of the Earth, which
+        // carries heading and pitch along the great circle unchanged
+        axis.crossVectors(camera.position, heading).normalize();
+        const angle = (Math.min(clearance * 1.5, 1500) * dt) / EARTH_RADIUS;
+        camera.position.applyAxisAngle(axis, angle);
+        rotate(axis, angle);
+      }
 
-      // Project forward onto the tangent plane (remove component toward center)
-      // This gives us "forward along the sphere surface"
-      const forwardDotUp = forward.dot(upVector);
-      forward.addScaledVector(upVector, -forwardDotUp).normalize();
-
-      // Right is perpendicular to both up and forward
-      right.crossVectors(forward, upVector).normalize();
-
-      // Calculate movement delta
-      const delta = new THREE.Vector3();
-
-      if (keys.forward) delta.addScaledVector(forward, moveSpeed);
-      if (keys.backward) delta.addScaledVector(forward, -moveSpeed);
-      if (keys.right) delta.addScaledVector(right, moveSpeed);
-      if (keys.left) delta.addScaledVector(right, -moveSpeed);
-
-      // Apply horizontal movement
-      camera.position.add(delta);
-
-      // Handle altitude changes (in inverted world: smaller radius = higher altitude)
-      if (keys.up) cameraRadius -= altitudeSpeed;   // Up = smaller radius = toward center
-      if (keys.down) cameraRadius += altitudeSpeed; // Down = larger radius = away from center
-
-      // Clamp altitude (between 1km and 100km from surface)
-      // Globe is at 6371, terrain at 6363, so reasonable range is ~6260-6370
-      const minRadius = 6371 - 100; // 100km altitude
-      const maxRadius = 6371 - 1;   // 1km altitude
-      cameraRadius = Math.max(minRadius, Math.min(maxRadius, cameraRadius));
-
-      // Normalize position to maintain current radius (altitude)
-      camera.position.normalize().multiplyScalar(cameraRadius);
-
-      // Recalculate up vector for new position
-      upVector.copy(camera.position).normalize().negate();
-      camera.up.copy(upVector);
-
-      // Recalculate camera orientation to stay "level"
-      // Keep looking in roughly the same direction but adjust for new up
-      camera.getWorldDirection(forward);
-      const newForwardDotUp = forward.dot(upVector);
-      forward.addScaledVector(upVector, -newForwardDotUp).normalize();
-
-      // Create look target
-      const lookTarget = camera.position.clone().add(forward);
-      camera.lookAt(lookTarget);
-      camera.up.copy(upVector);
+      const wheel = climb * Math.min(1, dt * 8);
+      climb -= wheel;
+      altitude += clearance * (Math.exp(rise * dt + wheel) - 1);
+      const floor = getGroundHeight(camera.position) + MIN_CLEARANCE;
+      camera.position.setLength(
+        EARTH_RADIUS - THREE.MathUtils.clamp(altitude, floor, MAX_ALTITUDE));
+      camera.up.copy(camera.position).normalize().negate();
     },
-
-    dispose() {
-      domElement.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('mouseup', onMouseUp);
-      document.removeEventListener('mousemove', onMouseMove);
-      domElement.removeEventListener('mouseleave', onMouseLeave);
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('keyup', onKeyUp);
-    },
-
-    get isDragging() {
-      return isDragging;
-    }
   };
 }
