@@ -249,7 +249,7 @@ export const compositeFragment = /* glsl */ `
 
   // ---- lighthouses ----
 
-  const vec3 LAMP = vec3(1.0, 0.80, 0.52);
+  const vec3 LAMP = vec3(1.0, 0.845, 0.60);
   const float BEAM_WIDTH = 0.0135;      // radians
   const float LENS = 0.0010;            // km
 
@@ -309,8 +309,9 @@ export const compositeFragment = /* glsl */ `
       // Only the lowest air is misty. And the higher we are the larger than life:
       // a slow star, turning on the sea
       float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 7.0 * smoothstep(1.5, 24.0, t));
-      // Right over our heads it dazzles
-      murk *= 1.0 + 9.0 * exp(-t * t / 0.00022);
+      // Right over our heads it dazzles; but not when it comes straight at us
+      murk *= 1.0 + 9.0 * sin2 * sin2 * exp(-t * t / 0.00022);
+      murk *= 1.0 - 0.62 * smoothstep(0.35, 0.80, -c) * smoothstep(0.0, 0.34, sin2);
       sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
     }
     return sum * 0.00042;
