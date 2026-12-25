@@ -374,15 +374,17 @@ export const compositeFragment = /* glsl */ `
       // Right over our heads it dazzles; but not when it comes straight at us. We see
       // the shafts in it there, the mist blowing through, and every drop
       float close = sin2 * sin2 * exp(-t * t / 0.00022);
+      // paler than the lamp, for against the dark a dim warm light looks like dust
+      vec3 tint = mix(LAMP, vec3(0.84, 0.86, 0.88), 0.62 * min(close * 1.6, 1.0));
       if (close > 0.01) {
         float shaft = textureLod(uNoise, (at - b.xyz * dot(at, b.xyz) * 0.94) / 0.0052, 0.0).a;
         float wisp = textureLod(uNoise, (at - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime) / 0.0125, 0.0).r;
         mist *= mix(1.0, clamp(3.4 * (shaft - 0.34), 0.0, 2.0) * smoothstep(0.18, 0.80, wisp) * 1.7, min(close * 1.6, 1.0));
-        sum += LAMP * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * close * 5200.0;
+        sum += tint * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * close * 5200.0;
       }
       murk *= 1.0 + 5.0 * close;
       murk *= 1.0 - 0.62 * smoothstep(0.35, 0.80, -c) * smoothstep(0.0, 0.34, sin2);
-      sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
+      sum += tint * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
     }
     return sum * 0.00042;
   }
