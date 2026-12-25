@@ -134,7 +134,7 @@ export function createTraffic(shared) {
   planes.setAttribute('aHabit', new THREE.BufferAttribute(habit, 4));
   const uniforms = {
     uK: shared.uK, uFrame: shared.uFrame, uSun: shared.uSun, uAlt: shared.uAlt, uTime: shared.uTime,
-    uResolution: shared.uResolution, uCloudSize: shared.uCloudSize, uGDist: { value: null }, uCloudLight: { value: null },
+    uDusk: shared.uDusk, uResolution: shared.uResolution, uCloudSize: shared.uCloudSize, uGDist: { value: null }, uCloudLight: { value: null },
   };
   const additive = {
     glslVersion: THREE.GLSL3, fragmentShader: lightFragment, uniforms, transparent: true, depthTest: false, depthWrite: false,

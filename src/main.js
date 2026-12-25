@@ -396,7 +396,7 @@ async function init() {
   let unseen = 0; // frames since it went dark
   function frame(dt, { offline = false, cut = false, blend = null } = {}) {
     time += dt;
-    let fade = 1;
+    let fade = 1, dusk = 1, star = 1;
     const eyes = [];
     let velocity = { ahead: 0, across: 0, rise: 0 };
     const aspect = canvas.width / canvas.height;
@@ -415,7 +415,7 @@ async function init() {
         jump = { t: 1, go: remain };
       } else {
         const now = sampleFilm(filmTime, view);
-        fade = now.fade;
+        ({ fade, dusk, star } = now);
         say(now.caption, now.aside);
         $('end').classList.toggle('on', now.ended);
         birds.startle(now.alarm, now.unease);
@@ -461,7 +461,7 @@ async function init() {
         if (jump.t > 1.2) jump = null;
       }
     }
-    seen = fade;
+    seen = fade * Math.max(0, 1 + Math.log2(dusk) / 10);
     body.classList.toggle('dark', Boolean(jump?.go ?? jump?.dark));
 
     let height = ground(view.dir);
@@ -488,7 +488,7 @@ async function init() {
       cut = true;
     }
     pipeline.shared.uCloudDrift.value = 0.05 - time * 2e-6; // clear skies over the opening
-    pipeline.render(view, { time, dt, fade, cut, offline, blend, filming: mode === 'film', groundHeight: height, outWidth: canvas.width, outHeight: canvas.height });
+    pipeline.render(view, { time, dt, fade, dusk, star, cut, offline, blend, filming: mode === 'film', groundHeight: height, outWidth: canvas.width, outHeight: canvas.height });
 
     if (mode === 'explore') {
       const low = 1 - smoothstep(view.altitude - height, 0.5, 12);

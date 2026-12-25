@@ -331,7 +331,7 @@ export function createLighthouses(shared) {
     group,
     sites,
     prepare(frame) {
-      const { view, altitude, time } = frame;
+      const { view, altitude, time, star } = frame;
       for (const s of sites) {
         const base = lift(s.site.ground / 1000, exaggeration(altitude));
         const away = Math.hypot(s.dir.angleTo(view.dir) * R, altitude);
@@ -377,7 +377,7 @@ export function createLighthouses(shared) {
         // By day it takes more to be noticed from half a world away
         const notice = far ? 1 + 8 * THREE.MathUtils.smoothstep(mu, 0, 0.35) : 1;
         shared.uLampGlint.value[SITES.indexOf(s.site)] = glint * lit * notice;
-        shared.uLampStar.value[SITES.indexOf(s.site)] = lit * notice;
+        shared.uLampStar.value[SITES.indexOf(s.site)] = lit * notice * star;
       }
     },
   };

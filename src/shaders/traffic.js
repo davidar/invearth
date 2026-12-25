@@ -23,6 +23,7 @@ export const lightVertex = /* glsl */ `
   ${partChunk}
   uniform vec2 uResolution;
   uniform vec2 uCloudSize;
+  uniform float uDusk;
   uniform sampler2D uGDist;
   uniform sampler2D uCloudLight;
   in vec3 aFrom;           // ends of the route, Earth frame
@@ -44,7 +45,7 @@ export const lightVertex = /* glsl */ `
     // Two quick flashes, then dark; and a steady lamp, fainter
     float beat = fract(uTime / aHabit.z + aHabit.x * 71.0) * aHabit.z;
     float flash = exp(-pow((beat - 0.08) / 0.05, 2.0)) + exp(-pow((beat - 0.26) / 0.05, 2.0));
-    float glow = night * aHabit.w * (0.10 + 1.5 * flash);
+    float glow = uDusk * night * aHabit.w * (0.10 + 1.5 * flash);
     // From further off they'd pass for stars, and there are none in here
     glow *= mix(5.0, 1.0, smoothstep(60.0, 300.0, d)) * (1.0 - smoothstep(80.0, 500.0, d));
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);

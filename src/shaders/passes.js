@@ -516,13 +516,14 @@ export const exposureFragment = /* glsl */ `
   uniform float uTown;      // whether lights below could be a town's
   uniform sampler2D uNightMap;
   uniform vec2 uHere;       // where we are on it
+  uniform float uDusk;      // as the film ends the light goes, but eyes don't follow
   out vec4 outColor;
   void main() {
     float sum = 0.0, busy = 0.0;
     vec3 all = vec3(0.0);
     for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
       vec2 uv = (vec2(x, y) + 0.5) / 8.0;
-      vec3 color = within(uInput, uv, uSize).rgb;
+      vec3 color = within(uInput, uv, uSize).rgb / uDusk;
       float light = dot(color, vec3(0.2126, 0.7152, 0.0722));
       all += color / (64.0 * max(light / 3.0, 1.0));   // not too much of the sun
       sum += log(light + 0.004);
@@ -548,6 +549,7 @@ export const finalFragment = /* glsl */ `
   uniform vec2 uAroundSize;
   uniform sampler2D uExposure;
   uniform float uFade;
+  uniform float uDusk;
   uniform float uNight;          // whether eyes that are wide open see no colours
   uniform float uAspect;
   uniform sampler2D uCurrent;    // for how far away things are
@@ -603,7 +605,7 @@ export const finalFragment = /* glsl */ `
     c = c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 
     // In a lens some light goes astray: most of it close by, a little of it anywhere
-    c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055) + whole.gba * exposure * 0.015;
+    c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055) + whole.gba * uDusk * exposure * 0.015;
     // By night, dim things lose their colour and lean towards blue
     float grey = dot(c, vec3(0.15, 0.60, 0.25));
     c = mix(c, grey * vec3(0.66, 0.92, 1.55), 0.50 * uNight * smoothstep(0.8, 1.6, exposure) * (1.0 - smoothstep(0.01, 0.30, grey)));

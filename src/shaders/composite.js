@@ -22,6 +22,7 @@ export const compositeFragment = /* glsl */ `
   uniform float uHasMercator;
   uniform float uStars;
   uniform float uAirDensity;
+  uniform float uDusk;                // light left in the world as the film ends; the lamps keep theirs
   uniform float uAirFar;              // and what's left of that 250 km from us
   uniform float uAirAbove;            // how much of it there is overhead
 #ifndef PANORAMA
@@ -1234,7 +1235,7 @@ export const compositeFragment = /* glsl */ `
     }
 
 #ifndef PANORAMA
-    color += beamGlow(ro, rd, tEnd, pixel) + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
+    color = (color + beamGlow(ro, rd, tEnd, pixel)) * uDusk + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
 #endif
     float back = min(cloud.a < 0.9 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA

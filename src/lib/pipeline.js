@@ -52,7 +52,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uK: u(0), uAlt: u(0), uFrame: u(new THREE.Matrix3()), uSun: u(new THREE.Vector3()),
     uTime: u(0), uCamRot: u(new THREE.Matrix3()), uTan: u(new THREE.Vector2()),
     uJitter: u(new THREE.Vector2()), uResolution: u(new THREE.Vector2()), uCloudSize: u(new THREE.Vector2()), uFrameIndex: u(0),
-    uPixel: u(0.001), uAirDensity: u(1), uAirAbove: u(1), uAirFar: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uWind: u(null), uStage: u(0), uNoise: u(createNoise(gpu)), uBlue: u(blue),
+    uPixel: u(0.001), uAirDensity: u(1), uAirAbove: u(1), uAirFar: u(1), uDusk: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uWind: u(null), uStage: u(0), uNoise: u(createNoise(gpu)), uBlue: u(blue),
   };
 
   // --- shadow maps: three cascades sharing one texture ---
@@ -119,7 +119,7 @@ export function createPipeline(renderer, maps, level = 2) {
   const size = () => u(new THREE.Vector2());
   const down = pass(downsampleFragment, { uInput: u(null), uSize: size(), uFirst: u(0) });
   const up = pass(upsampleFragment, { uInput: u(null), uSize: size(), uBase: u(null) });
-  const expose = pass(exposureFragment, { uInput: u(null), uSize: size(), uPrevious: u(null), uRate: u(1), uMax: u(1), uShade: u(0), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
+  const expose = pass(exposureFragment, { uDusk: shared.uDusk, uInput: u(null), uSize: size(), uPrevious: u(null), uRate: u(1), uMax: u(1), uShade: u(0), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
   const final = pass(finalFragment, {
     uInput: u(null), uSize: size(), uBloom: u(null), uBloomSize: size(), uAround: u(null), uAroundSize: size(), uExposure: u(null), uFade: u(1), uNight: u(1),
     ...shared, ...past, uCurrent: u(null), uShutter: u(0), uTurned: u(null), uAspect: u(1),
@@ -388,7 +388,7 @@ export function createPipeline(renderer, maps, level = 2) {
     if (!previous || cut) past.uReset.value = 1;
   }
 
-  function render(view, { time, dt, fade = 1, cut = false, offline = false, blend = null, filming = false, groundHeight = 0, outWidth, outHeight }) {
+  function render(view, { time, dt, fade = 1, dusk = 1, star = 1, cut = false, offline = false, blend = null, filming = false, groundHeight = 0, outWidth, outHeight }) {
     frameIndex++;
     const { k } = view;
     const aspect = width / height;
@@ -409,7 +409,7 @@ export function createPipeline(renderer, maps, level = 2) {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const frame = {
-      view, k, frustum, camera, time, dt, offline, thrifty, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
+      view, k, frustum, camera, time, dt, star, offline, thrifty, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
       matrix: earthToLocal, still: cut || !previous,
       sunLocal: view.sun.clone().applyMatrix4(m4.copy(rotation).transpose()),
       forward: new THREE.Vector3(0, 0, -1).applyQuaternion(quat),
@@ -467,6 +467,7 @@ export function createPipeline(renderer, maps, level = 2) {
     [settle.uniforms.uLightBefore.value, settle.uniforms.uDepthBefore.value] = skyBefore.textures;
     draw(settle, skyNow);
 
+    shared.uDusk.value = dusk;
     // The hollow world gets thinner air: the real thing would hide too much
     // Thin air shows the land through it: from space, and across the hollow world
     const { lerp, smoothstep } = THREE.MathUtils;

@@ -159,7 +159,8 @@ Notes
 - `lib/film.js` - The film: path, captions, timing. Beside a lighthouse we are so many degrees round
   it, so far off (`about()`). The score's chords fall on the flashes as seen from the sides in
   `beat`; wherever we really are, `view.lamps` turns the lamp by the difference. So the path can
-  change and the music stays right. `lib/view.js` - Camera state
+  change and the music stays right. At the end the world loses its light (`dusk`) and the lamps keep theirs:
+  Cape Otway goes out last. `lib/view.js` - Camera state
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
   green; blocks that look alike are drawn all at once, and those on bare ground or out of sight

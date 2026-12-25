@@ -39,7 +39,7 @@ export const CAPTIONS = [
   [38.5, 45.6, 'The ground falls away from you, over the horizon, forever.'],
   [47.4, 52.6, 'Now imagine it didn’t.'],
   [75.5, 81.5, 'Straight up, it is still yesterday.', true], // the lantern's in the way: written on the night beside it
-  [84.2, 90, 'And someone has left a light on.'],
+  [82.9, 88.8, 'And someone has left a light on.'], // which flashes at 85.2
   [125.4, 132, 'There are no stars here. Only cities.'],
   [142, 148, 'From here, everywhere is down.'],
   [208.8, 215, 'Straight up, it is already tomorrow.'],
@@ -301,11 +301,18 @@ export function sampleFilm(time, view) {
   }
   view.setQuaternion(q);
 
+  // At the end the world sinks into the dark, stop by stop. The light that somebody left on is the last to go,
+  // with a wink, on the last chime
+  const dusk = 2 ** (-10 * smootherstep(t, LAST - 4.6, LAST - 1));
+  const wink = LAST - 0.5;
+
   const line = CAPTIONS.find(([start, end]) => t >= start && t < end);
   return {
+    dusk,
+    star: (1 + 3 * smoothstep(t, wink - 0.14, wink)) * (1 - smoothstep(t, wink, LAST + 0.2)),
     caption: line?.[2] ?? '',
     aside: Boolean(line?.[3]),
-    fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST - 3.8, LAST - 0.1)),
+    fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST, LAST + 0.3)),
     ended: t > END,
     // How uneasy the birds are, and for how long they have been
     alarm: alarm(t),
