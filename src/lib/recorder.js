@@ -13,22 +13,23 @@ export function createRecorder(canvas, onComplete) {
       return isRecording;
     },
 
-    start() {
+    start(audioTrack = null) {
       if (isRecording) return false;
 
       // Get canvas stream at 60fps
       const stream = canvas.captureStream(60);
+      if (audioTrack) stream.addTrack(audioTrack);
 
       // Try VP9 first (better quality), fall back to VP8
       const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm;codecs=vp8';
+        ? 'video/webm;codecs=vp9,opus'
+        : 'video/webm;codecs=vp8,opus';
 
       console.log(`Recording with codec: ${mimeType}`);
 
       mediaRecorder = new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 8000000 // 8 Mbps for good quality
+        videoBitsPerSecond: 20000000
       });
 
       recordedChunks = [];

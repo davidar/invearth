@@ -1,38 +1,35 @@
 # Inverted Earth
 
-An art piece that lets you stand inside Earth and look outward. Continents curve up overhead like a Dyson sphere, city lights glitter across the night sky, and the atmosphere scatters blue at the horizon.
+An art piece about turning the world inside out.
 
-https://github.com/user-attachments/assets/2c589259-2838-498c-ae1e-348bb146ecaf
+You begin above the Earth as you know it, and come down to a lighthouse on the southern coast of Australia. Then the horizon lifts. Australia climbs into the sky, Asia follows with its cities lit, and the planet closes over your head.
 
-## What is this?
-
-Imagine Earth turned inside-out. You're standing on the inner surface of a hollow sphere, looking up at continents stretching across the sky. The sun illuminates half the world while cities twinkle on the night side. This is that.
-
-Built with Three.js, using real satellite imagery from Mapbox and NASA night lights data.
+[Watch the film](demo.mp4) (2 minutes), or run it and fly.
 
 ## Features
 
-- **Inside-out Earth** - Continents, oceans and weather curving up and over your head
-- **Real atmosphere** - Rayleigh and Mie scattering, reddening towards sunset
-- **Clouds** - With shadows on the ground, and sharp enough to fly through
-- **Day and night** - City lights on the dark side, faintly lit by the bright half of the world above
-- **Terrain everywhere** - Detail streams in wherever you fly
-- **Time** - Run the sun around the world, or put it where it is right now
-- **Animated tour** - With WebM video export
+- **A world that bends** - One slider takes the Earth from round, to flat, to inside out, while you stand on it
+- **Real geography** - Satellite imagery and terrain for the whole planet, streamed as you fly
+- **Real light** - Scattering, sunsets, light shafts and mountain shadows, with the sun where it should be
+- **Weather** - Clouds you can fly through nearby, and weather systems hanging overhead
+- **Night** - City lights, aurora around the poles, lightning in the storms
+- **Water** - A sea that reflects the continents above it
+- **A film and a score** - Both generated live in the browser
 
 ## Controls
 
 | Key | Action |
 |-----|--------|
+| **Drag** | Look around |
 | **WASD** / arrows | Fly (faster when higher) |
 | **Q/E** or wheel | Up/down |
-| **Drag** | Look around |
-| **Space** | Play/pause the tour |
-| **1-7** | Jump to a view |
-| **R** | Back to the start |
-| **T** | Start/stop time |
-| **N** | Put the sun where it is now |
-| **V** | Record one lap of the tour |
+| **B** | Turn the world inside out, or back |
+| **[ ]** | Bend it by hand |
+| **1-9** | Places |
+| **T** / **N** | Run time / put the sun where it is now |
+| **F** | Play the film (**Space** pauses, **Esc** leaves) |
+| **P** / **V** | Photo / record the film |
+| **M** / **H** | Mute / hide the interface |
 
 ## Run Locally
 
@@ -65,10 +62,10 @@ The repo includes a GitHub Actions workflow for automatic deployment:
 
 ## Tech Stack
 
-- [Three.js](https://threejs.org/) - 3D graphics
-- [Vite](https://vitejs.dev/) - Build tool
-- [Mapbox](https://www.mapbox.com/) - Satellite imagery and terrain
-- WebGL shaders for atmospheric scattering
+- [Three.js](https://threejs.org/) and WebGL2 shaders
+- [Vite](https://vitejs.dev/)
+- [Mapbox](https://www.mapbox.com/) satellite imagery and terrain
+- Web Audio
 
 ## Credits
 

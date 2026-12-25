@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { EARTH_RADIUS, latLonToPosition, positionToLatLon } from './geo.js';
-import { lightingShaderChunk, outputShaderChunk } from './atmosphere.js';
+import { EARTH_RADIUS, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
+import { bendChunk } from '../shaders/world.js';
 import { MAPBOX_TOKEN, satelliteUrl, heightUrl, loadBitmap } from './mapbox.js';
 
 const MIN_ZOOM = 5;
@@ -11,9 +11,7 @@ const EXAGGERATION = 3;
 const SEGMENTS = 64;
 const MAX_REQUESTS = 12;     // tiles in flight
 const BUILDS_PER_FRAME = 3;
-const CACHE_SIZE = 500;      // tiles kept, including those not being drawn
-
-const DEG = Math.PI / 180;
+const CACHE_SIZE = 700;      // tiles kept, including those not being drawn
 
 /**
  * Quadtree terrain, streamed around the camera.
@@ -21,16 +19,21 @@ const DEG = Math.PI / 180;
  * A tile is only replaced by its children once all four are ready, so detail
  * sharpens in place and there are never holes or overlaps.
  */
-export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
+export function createTerrain({ anisotropy = 8 } = {}) {
   const group = new THREE.Group();
   group.name = 'terrain';
+  group.matrixAutoUpdate = false;
+  group.matrixWorldAutoUpdate = false;
+  const uK = { value: 0 };
+  const shadowMaterial = createShadowMaterial(uK);
+  let drawn = [];
 
   const tiles = new Map();
   let queue = [];
   let decoded = [];
   let inFlight = 0;
   let frame = 0;
-  const lastPosition = new THREE.Vector3();
+  let lastEyes = [];
   let dirty = true;
 
   const roots = [];
@@ -49,13 +52,20 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
       const lat = latAt(y + 0.5);
       tile = {
         key, z, x, y, n, latAt,
-        center: latLonToPosition(lat, ((x + 0.5) / n) * 360 - 180),
+        center: latLonToDirection(lat, ((x + 0.5) / n) * 360 - 180).multiplyScalar(EARTH_RADIUS),
         size: (40030 / n) * Math.cos(lat * DEG),
-        state: 'new', mesh: null, heights: null, lastUsed: 0, distance: 0, retryAt: 0,
+        state: 'new', mesh: null, heights: null, peak: 0, lastUsed: 0, distance: 0, retryAt: 0,
       };
       tiles.set(key, tile);
     }
     return tile;
+  }
+
+  /** To the nearest of the places we care about (now, and where we cut next) */
+  function distanceTo(tile, eyes) {
+    let best = Infinity;
+    for (const eye of eyes) best = Math.min(best, tile.center.distanceTo(eye));
+    return best;
   }
 
   function request(tile) {
@@ -64,8 +74,8 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
   }
 
   /** Mark what should be drawn; returns nothing, fills `visible` */
-  function select(tile, cameraPosition, visible) {
-    tile.distance = tile.center.distanceTo(cameraPosition);
+  function select(tile, eyes, visible) {
+    tile.distance = distanceTo(tile, eyes);
     if (tile.distance > VIEW_DISTANCE + tile.size) return;
     request(tile);
     if (tile.state !== 'ready') return;
@@ -74,11 +84,11 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
       const children = [0, 1, 2, 3].map((i) =>
         getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1)));
       for (const child of children) {
-        child.distance = child.center.distanceTo(cameraPosition);
+        child.distance = distanceTo(child, eyes);
         request(child);
       }
       if (children.every((child) => child.state === 'ready')) {
-        for (const child of children) select(child, cameraPosition, visible);
+        for (const child of children) select(child, eyes, visible);
         return;
       }
     }
@@ -131,12 +141,17 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
       return !queue.length && !inFlight && !decoded.length;
     },
 
-    update(camera) {
-      for (const { tile, satellite, height } of decoded.splice(0, BUILDS_PER_FRAME)) {
+    /**
+     * @param eyes Earth-frame positions to stream around. The first is the
+     *   camera; the rest are shots that are coming up.
+     */
+    update(eyes, budget = BUILDS_PER_FRAME) {
+      for (const { tile, satellite, height } of decoded.splice(0, budget)) {
         const heights = decodeHeights(height);
-        tile.mesh = buildMesh(tile, satellite, heights, uniforms, anisotropy);
+        tile.mesh = buildMesh(tile, satellite, heights, uK, anisotropy);
         tile.mesh.visible = false;
         tile.heights = heights;
+        tile.peak = heights.reduce((a, b) => Math.max(a, b), 0);
         tile.state = 'ready';
         group.add(tile.mesh);
         dirty = true;
@@ -144,26 +159,59 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
 
       // Reselect when something arrived, when we've moved, or now and then
       frame++;
-      const altitude = EARTH_RADIUS - camera.position.length();
-      const moved = camera.position.distanceTo(lastPosition) > Math.max(0.05, altitude * 0.02);
+      const altitude = eyes[0].length() - EARTH_RADIUS;
+      const moved = eyes.length !== lastEyes.length || eyes.some((eye, i) =>
+        eye.distanceTo(lastEyes[i]) > Math.max(0.05, altitude * 0.02));
       if (!dirty && !moved && frame % 60) return;
       dirty = false;
-      lastPosition.copy(camera.position);
+      lastEyes = eyes.map((eye) => eye.clone());
 
       queue = [];
       const visible = new Set();
-      for (const root of roots) select(root, camera.position, visible);
-      for (const tile of tiles.values()) {
-        if (tile.mesh) tile.mesh.visible = visible.has(tile);
-      }
+      for (const root of roots) select(root, eyes, visible);
+      drawn = [...visible];
+      for (const tile of tiles.values()) if (tile.mesh) tile.mesh.visible = false;
       queue.sort((a, b) => a.z - b.z || a.distance - b.distance);
       pump();
       evict(visible);
     },
 
-    /** Height in km (exaggerated, as drawn) of the ground at a position */
-    getHeight(position) {
-      const { lat, lon } = positionToLatLon(position);
+    /** Place the tiles for a view, hiding those out of sight */
+    prepare(view, k, earthToLocal) {
+      uK.value = k;
+      for (const tile of drawn) {
+        const { mesh } = tile;
+        mesh.matrixWorld.copy(earthToLocal).multiply(offset.makeTranslation(tile.center));
+        const c = local.setFromMatrixPosition(mesh.matrixWorld);
+        tile.near = Math.hypot(c.x, c.y, c.z);
+        bend(c, k, sphere.center);
+        sphere.radius = tile.size * 0.75 + tile.peak;
+        tile.bent = sphere.center.clone();
+        tile.inView = tile.near < VIEW_DISTANCE * 1.5 && view.intersectsSphere(sphere);
+        mesh.visible = tile.inView;
+      }
+    },
+
+    /** Show only what can cast a shadow into a box around a point */
+    prepareShadow(center, direction, radius) {
+      for (const tile of drawn) {
+        const d = local.copy(tile.bent).sub(center);
+        const along = d.dot(direction);
+        const across = Math.sqrt(Math.max(0, d.lengthSq() - along * along));
+        const r = tile.size * 0.75 + tile.peak;
+        tile.mesh.visible = across < radius * 1.45 + r && Math.abs(along) < radius * 4 + r;
+      }
+    },
+
+    restore() {
+      for (const tile of drawn) tile.mesh.visible = tile.inView;
+    },
+
+    shadowMaterial,
+
+    /** Height in km (exaggerated, as drawn) of the ground in a direction */
+    getHeight(direction) {
+      const { lat, lon } = directionToLatLon(direction);
       const mx = (lon + 180) / 360;
       const my = (1 - Math.asinh(Math.tan(lat * DEG)) / Math.PI) / 2;
       for (let z = MAX_ZOOM; z >= MIN_ZOOM; z--) {
@@ -177,6 +225,10 @@ export function createTerrain(uniforms, { anisotropy = 8 } = {}) {
     },
   };
 }
+
+const offset = new THREE.Matrix4();
+const local = new THREE.Vector3();
+const sphere = new THREE.Sphere();
 
 const HEIGHT_SIZE = 256;
 const heightCanvas = document.createElement('canvas');
@@ -230,6 +282,7 @@ function createSlopeTexture(tile, heights) {
       const i = (y * n + x) * 4;
       data[i] = 128 - (east / len) * 127;
       data[i + 1] = 128 - (north / len) * 127;
+      data[i + 2] = heights[y * n + x] < 0.002 ? 255 : 0; // sea level
       data[i + 3] = 255;
     }
   }
@@ -274,40 +327,69 @@ const { gridIndex, gridUv, rim } = (() => {
 })();
 
 const vertexShader = /* glsl */ `
-  varying vec2 vUv;
-  varying vec3 vWorldPosition;
+  ${bendChunk}
+  out vec2 vUv;
+  out vec3 vLocal;
+  out vec3 vEarth;
+  uniform vec3 uCenter;
   void main() {
     vUv = uv;
-    vWorldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vEarth = uCenter + position;
+    vec3 p = bendPoint((modelMatrix * vec4(position, 1.0)).xyz);
+    vLocal = p - cameraPosition;
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
   }
 `;
 
 const fragmentShader = /* glsl */ `
   uniform sampler2D uSatellite;
   uniform sampler2D uSlope;
-  varying vec2 vUv;
-  varying vec3 vWorldPosition;
-  ${lightingShaderChunk}
+  in vec2 vUv;
+  in vec3 vLocal;
+  in vec3 vEarth;
+  layout(location = 0) out vec4 outAlbedo;
+  layout(location = 1) out vec4 outNormal;
+  layout(location = 2) out vec4 outDist;
 
   void main() {
-    vec3 toPoint = vWorldPosition - uCameraPosition;
-    float t = length(toPoint);
-    vec3 rd = toPoint / t;
-    vec3 dir = normalize(vWorldPosition);
+    vec3 dir = normalize(vEarth);
+    vec3 east = normalize(vec3(dir.z, 0.0, -dir.x));
+    vec3 north = cross(dir, east);
+    vec3 slope = texture(uSlope, vUv).rgb;
+    vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
+    vec3 normal = normalize(east * s.x + north * s.y + dir * sqrt(max(1.0 - dot(s, s), 0.0)));
 
-    vec3 east = normalize(vec3(-dir.z, 0.0, dir.x));
-    vec3 north = normalize(vec3(0.0, 1.0, 0.0) - dir * dir.y);
-    vec2 s = (texture2D(uSlope, vUv).rg * 255.0 - 128.0) / 127.0;
-    vec3 normal = normalize(east * s.x + north * s.y - dir * sqrt(max(1.0 - dot(s, s), 0.0)));
-
-    vec3 color = shadeGround(texture2D(uSatellite, vUv).rgb, normal, dir, rd);
-    gl_FragColor = vec4(applySky(color, rd, t), 1.0);
-    ${outputShaderChunk}
+    vec3 albedo = texture(uSatellite, vUv).rgb;
+    // Water: at sea level, and dark and bluer than it is red
+    float water = slope.b * smoothstep(-0.004, 0.012, albedo.b - albedo.r)
+                * (1.0 - smoothstep(0.10, 0.25, albedo.g));
+    outAlbedo = vec4(sqrt(albedo), 1.0);
+    outNormal = vec4(normal, water);
+    outDist = vec4(length(vLocal));
   }
 `;
 
-function buildMesh(tile, satellite, heights, uniforms, anisotropy) {
+function createShadowMaterial(uK) {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    uniforms: { uK },
+    vertexShader: /* glsl */ `
+      ${bendChunk}
+      void main() {
+        gl_Position = projectionMatrix * viewMatrix
+                    * vec4(bendPoint((modelMatrix * vec4(position, 1.0)).xyz), 1.0);
+      }
+    `,
+    fragmentShader: 'void main() {}',
+    colorWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 1.5,
+    polygonOffsetUnits: 2,
+  });
+}
+
+function buildMesh(tile, satellite, heights, uK, anisotropy) {
   const row = SEGMENTS + 1;
   const positions = new Float32Array((row * row + rim.length) * 3);
   const p = new THREE.Vector3();
@@ -319,16 +401,17 @@ function buildMesh(tile, satellite, heights, uniforms, anisotropy) {
     const lat = tile.latAt(tile.y + j / SEGMENTS);
     for (let i = 0; i < row; i++) {
       const lon = ((tile.x + i / SEGMENTS) / tile.n) * 360 - 180;
-      latLonToPosition(lat, lon, sampleHeight(heights, i / SEGMENTS, j / SEGMENTS), p);
+      latLonToDirection(lat, lon, p);
+      p.multiplyScalar(EARTH_RADIUS + sampleHeight(heights, i / SEGMENTS, j / SEGMENTS));
       p.sub(center).toArray(positions, (j * row + i) * 3);
     }
   }
 
-  // Skirt: drop the rim outwards, i.e. down
+  // Skirt: drop the rim down
   const depth = Math.max(0.05, tile.size * 0.02);
   rim.forEach((v, k) => {
     p.fromArray(positions, v * 3).add(center);
-    p.setLength(p.length() + depth).sub(center).toArray(positions, (row * row + k) * 3);
+    p.setLength(p.length() - depth).sub(center).toArray(positions, (row * row + k) * 3);
   });
 
   const geometry = new THREE.BufferGeometry();
@@ -344,8 +427,10 @@ function buildMesh(tile, satellite, heights, uniforms, anisotropy) {
   texture.onUpdate = () => { satellite.close(); texture.onUpdate = null; };
 
   const material = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
     uniforms: {
-      ...uniforms,
+      uK,
+      uCenter: { value: center },
       uSatellite: { value: texture },
       uSlope: { value: createSlopeTexture(tile, heights) },
     },
@@ -355,7 +440,9 @@ function buildMesh(tile, satellite, heights, uniforms, anisotropy) {
   });
 
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.copy(center);
+  mesh.matrixAutoUpdate = false;
+  mesh.matrixWorldAutoUpdate = false;
+  mesh.frustumCulled = false;
   mesh.name = `tile-${tile.key}`;
   return mesh;
 }
