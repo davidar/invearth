@@ -26,6 +26,10 @@ const POOL = [[14, 0.022], [6.5, 0.055]];
 const LAMP = [1.5, 1];
 const GAPS = [0.86, 1.1, 0.94, 1.22, 0.9, 1.02, 1.9, 0.98, 1.14, 0.84, 1.06];
 const PER_LAMP = 130; // what one lamp comes to from afar, where towns are drawn brighter than life
+// From orbit it's the great roads that one sees, and the others are part of the glitter between them
+const FROM_ORBIT = {
+  motorway: 1.9, trunk: 1.7, primary: 1.15, secondary: 0.55, tertiary: 0.28, motorway_link: 0.4, trunk_link: 0.4, primary_link: 0.3, secondary_link: 0.2,
+};
 
 export async function drawStreets({ url, z, lat }) {
   const tile = await loadVectors(url);
@@ -81,7 +85,8 @@ export async function drawStreets({ url, z, lat }) {
       ctx.lineCap = 'butt';
       ctx.setLineDash([]);
       ctx.lineWidth = wide;
-      ctx.strokeStyle = ink(lamp, Math.min(1, (brightness * PER_LAMP) / apart / (wide * texel)));
+      const seen = (FROM_ORBIT[tags.class] ?? 0.15) ** Math.min(1, (12 - z) / 2);
+      ctx.strokeStyle = ink(lamp, Math.min(1, (brightness * seen * PER_LAMP) / apart / (wide * texel)));
       ctx.stroke();
     }
   }

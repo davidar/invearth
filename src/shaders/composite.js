@@ -220,7 +220,7 @@ export const compositeFragment = /* glsl */ `
     float moonlit = max((dot(from, d) - slope * 2.2 * dot(from, side)) * steep, 0.0);
     cover *= far;
     vec3 color = SUN / PI * mix(0.16, 0.66, smoothstep(0.10, 0.78, c))
-      * (sun * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023) * (0.30 + 1.10 * moonlit));
+      * (sun * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.0091, 0.0131, 0.0209) * (0.30 + 1.10 * moonlit));
     // Towns shine through what's thin, and are drawn brighter than life from space, as below
     if (mu < 0.10) color += townGlow(d) * mix(1.0, 0.30, smoothstep(0.15, 0.80, c)) * (1.0 - smoothstep(-0.10, 0.10, mu))
       * mix(1.0, 3.0, smoothstep(0.0, 3.0, log2(max(px, 0.01))));
@@ -767,17 +767,20 @@ export const compositeFragment = /* glsl */ `
       close *= 1.0 - smoothstep(0.06, 0.45, px); // too small to tell apart
       glow = mix(glow, glow * 0.4 + pts * (2.0 + 4.0 * l), close);
     }
-    // Up close the streets are bright, not the whole town. From higher up the map only has the
-    // main roads: between them is the glitter of all the others
-    vec3 town = mix(albedo * 0.09, vec3(0.02), smoothstep(0.004, 0.05, px));
+    // Up close the streets are bright, not the whole town
+    vec3 town = mix(albedo * 0.09, vec3(0.02), smoothstep(0.004, 0.05, px)) * min(glow, 1.0);
+    // From higher up the map only has the main roads, and between them is the glitter of all the others. Where
+    // that is, the photograph knows: towns are grey in it, warehouses white, and parks and creeks neither
     float homes = smoothstep(0.012, 0.06, px) * known;
     if (homes > 0.0) {
-      vec4 part = textureLod(uNoise, q / 11.0, log2(max(px * 11.6, 1.0)));
-      vec4 grit = textureLod(uNoise, q / 2.3, log2(max(px * 55.0, 1.0))), fine = textureLod(uNoise, q.zxy / 0.71, log2(max(px * 180.0, 1.0)));
-      town += vec3(1.0, 0.90, 0.76) * homes * (0.03 + 0.48 * mix(smoothstep(0.38, 0.95, fine.b) * (0.5 + fine.r), smoothstep(0.40, 0.95, grit.g), smoothstep(0.05, 0.13, px)) + 0.22 * smoothstep(0.35, 0.9, grit.r)) * smoothstep(0.30, 0.62, part.a * 0.6 + part.g * 0.4 + 0.25 * l) * smoothstep(0.02, 0.6, l);
+      float most = max(albedo.r, max(albedo.g, albedo.b)), least = min(albedo.r, min(albedo.g, albedo.b));
+      float tint = (most - least) / max(most, 0.001), built = 0.12 + 0.88 * smoothstep(0.80, 0.50, tint), roofs = smoothstep(0.60, 0.36, tint);
+      vec4 fine = textureLod(uNoise, q.zxy / 0.71, log2(max(px * 180.0, 1.0)));
+      float points = mix(smoothstep(0.38, 0.95, fine.b) * (0.5 + fine.r), 0.25, smoothstep(0.05, 0.13, px));
+      town = mix(town, (vec3(1.0, 0.76, 0.50) * built * smoothstep(0.04, 0.17, most) * (0.36 * points + 0.40 * most) + vec3(1.0, 0.90, 0.76) * roofs * 0.45 * most) * min(l * 1.3, 1.0), homes);
       real *= mix(1.0, 0.42 + 0.75 * smoothstep(0.15, 0.95, l), homes);
     }
-    return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * min(glow, 1.0) * town, known);
+    return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * town, known);
   }
 
   // How much of the sky is left open by what stands around, as far as the picture shows it, and

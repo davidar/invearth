@@ -157,6 +157,8 @@ Notes
 ## Towns
 - `lib/mvt.js` decodes Mapbox vector tiles. `lib/streets.js` draws their roads as maps of street
   light, which the terrain packs into the G-buffer's alpha: sodium in the lower half, white above
+  From orbit great roads outshine the others (`FROM_ORBIT`), and what's between them glitters where the
+  photograph is grey (`homes` in composite.js): parks, creeks and fields are dark
 - `lib/city.js`, `lib/city-worker.js` - Buildings, in full nearby and as a skyline further off.
   Windows are drawn by the shader, coated glass has its own kind in the normal's w (3.7)
 - Harbours, found on the night map, have calmer water. Rivers and lakes are only fetched when

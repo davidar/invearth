@@ -226,7 +226,8 @@ export const cloudFragment = /* glsl */ `
       }
       float y = clamp((g.h - CLOUD_LO) / (CLOUD_HI - CLOUD_LO), 0.0, 1.0);
       vec3 S = SUN * sunTransmittance(mu, g.h) * scat * 1.55;
-      S += SUN * vec3(0.017, 0.025, 0.038) * dayAmount(mu) * (0.35 + 0.65 * y) * (1.15 - 0.65 * hollow);
+      // Shade is violet while the sun is low: ozone takes the green out of what comes from the sky
+      S += SUN * mix(vec3(0.0192, 0.0231, 0.0377), vec3(0.017, 0.025, 0.038), smoothstep(0.02, 0.30, mu)) * dayAmount(mu) * (0.35 + 0.65 * y) * (1.15 - 0.65 * hollow);
       S += SUN * vec3(0.0022, 0.0036, 0.0064) * mix(0.4 + 0.6 * y, (0.05 + 0.20 * y) + 1.30 * exp(-tau * 0.34), dusk);
       // Towns light them from below: what hangs down is bright, the folds between are dark
       if (mu < 0.10) S += townGlow(g.dir) * (0.10 + 1.75 * exp(-y * 5.0)) * (1.35 - 1.00 * hollow) * (1.0 - smoothstep(-0.10, 0.10, mu));
