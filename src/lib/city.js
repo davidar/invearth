@@ -94,6 +94,21 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
     }
   }
 
+  function dress(uniforms, open) {
+    const make = (vertexShader, fragmentShader, extra) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader, fragmentShader, ...extra });
+    return {
+      look: make(cityVertex, cityFragment, open ? { side: THREE.DoubleSide, defines: { LATTICE: 1 } } : {}),
+      shadow: make(cityShadowVertex, 'void main() {}', { colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 }),
+    };
+  }
+  // Never drawn, only here to have the shaders compiled before they're needed
+  for (const open of [false, true]) {
+    const scrap = new THREE.Mesh();
+    scrap.userData = dress(common, open);
+    scrap.visible = false;
+    group.add(scrap);
+  }
+
   function furnish(tile, { at, tall, wall, look, index, lowest, peak, photo, open }, again) {
     strip(tile);
     const geometry = new THREE.BufferGeometry();
@@ -121,14 +136,12 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       // Those already standing as a skyline stay standing
       uStanding: { value: again ? TALL * 10 : 1e6 }, uPlain: { value: texture ? 0.45 : 1 },
     };
-    const make = (vertexShader, fragmentShader, extra) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader, fragmentShader, ...extra });
-    const lookMaterial = make(cityVertex, cityFragment, open ? { side: THREE.DoubleSide, defines: { LATTICE: 1 } } : {});
-    const shadow = make(cityShadowVertex, 'void main() {}', { colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 });
-    const mesh = new THREE.Mesh(geometry, lookMaterial);
+    const outfit = dress(uniforms, open);
+    const mesh = new THREE.Mesh(geometry, outfit.look);
     mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
     mesh.frustumCulled = false;
     mesh.visible = false;
-    mesh.userData = { look: lookMaterial, shadow, sphere: new THREE.Sphere(), on: false, seen: false };
+    mesh.userData = { ...outfit, sphere: new THREE.Sphere(), on: false, seen: false };
     Object.assign(tile, { mesh, uniforms, texture, lowest, peak, since: clock });
     group.add(mesh);
     version++;

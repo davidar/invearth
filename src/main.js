@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEG, directionToLatLon } from './lib/geo.js';
+import { DEG, EARTH_RADIUS, directionToLatLon, offsetDirection } from './lib/geo.js';
 import { View } from './lib/view.js';
 import { loadMap, loadMercatorMap } from './lib/textures.js';
 import { createTerrain } from './lib/terrain.js';
@@ -10,6 +10,7 @@ import { createCity } from './lib/city.js';
 import { createControls } from './lib/controls.js';
 import { sampleFilm, DURATION, END, CAPTIONS } from './lib/film.js';
 import { PLACES } from './lib/places.js';
+import { nameOf } from './lib/gazetteer.js';
 import { createScore } from './lib/score.js';
 import { createRecorder } from './lib/recorder.js';
 
@@ -32,29 +33,31 @@ let timelapse = false;
 let bendTo = null;     // target of an animated inside-out turn
 let bendChosen = false; // once you've set the bend yourself, leave it be
 let jump = null;       // a cut in progress
-let hover = null;      // how high above ground to stay while the land we've come to loads
+let hover = null;      // the height to keep to, over the sea or the ground, while the land we've come to loads
+let coast = Infinity;  // km to the nearest sea
 let quality = Number(params.get('scale')) || 1; // resolution
 const adaptive = !params.has('scale');
 
 // How much detail to draw: 0 for phones, 2 for proper graphics cards
-const DETAIL = [{ detail: 0.62, cache: 220 }, { detail: 0.85, cache: 420 }, { detail: 1, cache: 600 }, { detail: 1.35, cache: 900 }];
-const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
+const DETAIL = [{ detail: 0.62, cache: 220 }, { detail: 0.7, cache: 420 }, { detail: 1, cache: 600 }, { detail: 1.35, cache: 900 }];
+const touch = matchMedia('(pointer: coarse)').matches;
+const phone = touch && Math.min(screen.width, screen.height) < 820;
 let level = params.has('level') ? clamp(Math.round(Number(params.get('level'))), 0, 3) : phone ? 0 : 2;   // 3 is for rendering video
 
 async function init() {
   if (!renderer.extensions.has('EXT_color_buffer_float')) throw new Error('This needs a newer graphics card.');
   const score = createScore();
   const [clouds, night, marble, mercator] = await Promise.all([
-    loadMap('earth_clouds.jpg', renderer, { gray: true }),
+    loadMap(level ? 'earth_clouds.jpg' : 'earth_clouds_small.jpg', renderer, { gray: true }), // phones are short of memory
     loadMap('earth_nightmap.jpg', renderer, { gray: true }),
-    loadMap('blue_marble.jpg', renderer, { maxWidth: 4096 }),
-    loadMercatorMap((f) => { $('play').textContent = `Loading ${Math.round(f * 100)}%`; }),
+    loadMap('blue_marble.jpg', renderer),
+    loadMercatorMap((f) => { $('play').textContent = `Loading ${Math.round(f * 100)}%`; }, level > 0),
     // Wait for the music, but not for ever
     Promise.race([score.load(), new Promise((done) => { setTimeout(done, 12000); })]),
   ]);
   const pipeline = createPipeline(renderer, { clouds, night, marble, mercator }, level);
   const terrain = createTerrain({
-    anisotropy: Math.min([4, 8, 8, 16][level], renderer.capabilities.getMaxAnisotropy()), ground: pipeline.shared, sharp: level > 0, ...DETAIL[level],
+    renderer, anisotropy: Math.min([4, 8, 8, 16][level], renderer.capabilities.getMaxAnisotropy()), ground: pipeline.shared, sharp: level > 0, ...DETAIL[level],
   });
   const birds = createBirds(pipeline.shared);
   const city = createCity(pipeline.shared, terrain, level, level ? 8 : 4);
@@ -65,18 +68,28 @@ async function init() {
   const scout = new View(); // looks ahead, to load what we'll see
 
   const controls = createControls(view, canvas, {
+    pad: $('pad'),
     getGroundHeight: ground,
-    onInput() {
+    onInput(kind) {
       wake();
+      if (jump?.dark) jump.since = 0; // can't wait
+      if (kind === 'click') body.classList.remove('hidden');
       if (mode === 'explore') score.wake();
-      if (mode === 'film' && !recorder.isRecording) setMode('explore');
+      if (mode !== 'film' || recorder.isRecording) return;
+      if (kind === 'click') hold();
+      else if (kind !== 'wheel') leave();
     },
   });
 
   // ---- modes ----
 
   function setMode(next) {
-    if (mode === 'film' && next !== 'film') score.stop();
+    if (mode === 'film' && next !== 'film') {
+      score.stop();
+      if (jump) jump.then = null; // it was about to go on
+      if (filmTime > END - 8) filmTime = 0; // nothing left to come back to
+      button('KeyF').textContent = filmTime ? 'Resume film' : 'Film';
+    }
     mode = next;
     terrain.rivers = next === 'explore';
     for (const name of ['intro', 'film', 'explore']) body.classList.toggle(name, name === next);
@@ -84,44 +97,75 @@ async function init() {
     hover = null;
     controls.stop();
     wake();
+    keepAwake();
   }
-  function playFilm() {
-    filmTime = 0;
-    paused = false;
+  // Phones would dim their screens in the middle of the film
+  let lock = null;
+  async function keepAwake() {
+    lock?.release();
+    lock = mode === 'film' ? await navigator.wakeLock?.request('screen').catch(() => null) : null;
+  }
+  function playFilm(from = 0) {
     timelapse = false;
     mark('KeyT', false);
-    jump = null;
-    setMode('film');
-    score.play();
+    name('');
+    const show = () => { filmTime = from; setMode('film'); };
+    const start = () => { pause(false); score.play(from); };
+    // Partway, the ground has to load first
+    if (from) jump = { t: 0, go() { show(); pause(true); score.explore(null); }, then: start };
+    else { jump = null; show(); start(); }
   }
   function pause(on) {
     paused = on;
     score.pause(on);
+    body.classList.toggle('paused', on);
+    wake();
+  }
+  const isOver = () => mode === 'film' && filmTime > END;
+  /** Stop the film for a while, or go on with it. From the last card, that's to what comes after. */
+  function hold() {
+    if (isOver()) leave();
+    else pause(!paused);
+  }
+  /** Look around from wherever the film has got to */
+  function leave() {
+    if (isOver()) jump = { t: 1, go: remain };
+    else setMode('explore');
   }
   function goTo(place) {
-    jump = { place, t: 0, done: false };
+    jump = { t: isOver() ? 1 : 0, go() { arrive(place); } };
+    name(place.name);
     score.wake();
     if (mode !== 'explore') setMode('explore');
   }
   function arrive(p) {
     view.setLatLon(p.lat, p.lon);
-    view.altitude = p.alt ?? ground(view.dir) + p.above;
-    hover = p.above === undefined ? null : { above: p.above, since: time };
     view.heading = p.heading * DEG;
     view.pitch = p.pitch * DEG;
     view.roll = 0;
-    view.fov = p.fov ?? 62;
     view.setSun(...p.sun);
     if (p.bend !== undefined) { view.bend = p.bend; bendTo = null; bendChosen = p.bend !== 1; }
     else if (!bendChosen) { view.bend = 1; bendTo = null; }
+    hover = { alt: p.alt, above: p.above };
+    stand();
+    view.fov = p.fov ?? view.wide;
     controls.stop();
+  }
+  /** Be as high as we mean to, going by what we know of the ground, which looks taller from higher up */
+  function stand() {
+    for (let i = 0; i < 3; i++) view.altitude = hover.alt ?? ground(view.dir) + hover.above;
+  }
+  /** Is all the land in view there, give or take two steps of detail? */
+  function isReady() {
+    const mapped = terrain.drawn.reduce((sum, tile) => sum + 4 ** -tile.z, 0); // of the world; at first there's none
+    return terrain.isSettled || (mapped > 0.99
+      && terrain.drawn.every((tile) => tile.inView === false || tile.peak <= 0 || tile.distance > tile.size * 0.3));
   }
   /** The film is over: stay by the second lighthouse */
   function remain() {
     setMode('explore');
     sampleFilm(199, view);
     bendChosen = false;
-    jump = { t: 0.35, done: true };
   }
 
   // ---- interface ----
@@ -131,22 +175,31 @@ async function init() {
     if (text) caption.textContent = text;
     caption.classList.toggle('on', Boolean(text));
   }
+  /** The place we're going to, across the dark */
+  function name(text) {
+    if (text) $('name').textContent = text;
+    $('name').classList.toggle('on', Boolean(text));
+  }
   let idle;
   function wake() {
     body.classList.remove('idle');
     clearTimeout(idle);
-    idle = setTimeout(() => body.classList.add('idle'), mode === 'film' ? 1500 : 7000);
+    idle = setTimeout(() => body.classList.add('idle'), mode === 'film' && !paused ? 1500 : 7000);
   }
   document.addEventListener('pointermove', wake);
+  if (touch) $('pause').textContent = $('pause').textContent.replace('Click', 'Tap');
 
-  PLACES.forEach((place) => {
+  PLACES.forEach((place, i) => {
     const button = document.createElement('button');
-    button.textContent = place.name;
+    const key = document.createElement('kbd');
+    key.textContent = i + 1;
+    button.append(place.name, key);
     button.onclick = () => { goTo(place); button.blur(); };
     $('places').append(button);
   });
   const slider = $('bend').querySelector('input');
   slider.addEventListener('input', () => { bendTo = null; bendChosen = true; view.bend = Number(slider.value); });
+  slider.addEventListener('pointerup', () => slider.blur()); // the arrow keys are for flying again
   document.querySelectorAll('#buttons button').forEach((button) => {
     button.onclick = () => { act(button.dataset.key); button.blur(); };
   });
@@ -181,7 +234,7 @@ async function init() {
   let wantPhoto = false;
   function act(code) {
     switch (code) {
-      case 'KeyF': playFilm(); break;
+      case 'KeyF': playFilm(mode === 'film' ? 0 : filmTime); break;
       case 'KeyT': timelapse = !timelapse; mark('KeyT', timelapse); break;
       case 'KeyN': timelapse = false; mark('KeyT', false); sunFromDate(); break;
       case 'KeyM': mark('KeyM', score.toggleMute()); break;
@@ -210,10 +263,10 @@ async function init() {
     if (e.code === 'Space') {
       if (e.target.closest?.('button')) return;
       e.preventDefault();
-      if (mode === 'film') pause(!paused);
+      if (mode === 'film') hold();
       return;
     }
-    if (e.code === 'Escape' && mode === 'film') setMode('explore');
+    if (e.code === 'Escape' && mode === 'film') leave();
     else if (/^Digit[1-9]$/.test(e.code)) { if (PLACES[e.code[5] - 1]) goTo(PLACES[e.code[5] - 1]); }
     else if (mode === 'explore' || 'KeyM KeyV KeyF'.includes(e.code)) act(e.code);
     wake();
@@ -222,26 +275,86 @@ async function init() {
   let waiting = false;
   document.addEventListener('visibilitychange', () => {
     if (recorder.isRecording) return;
+    if (document.hidden && mode === 'explore') score.explore(null);
     if (document.hidden && mode === 'film' && !paused) { waiting = true; pause(true); }
-    else if (!document.hidden && waiting) { waiting = false; pause(false); }
+    else if (!document.hidden && waiting) { waiting = false; pause(false); keepAwake(); }
   });
   $('play').onclick = () => { playFilm(); $('play').blur(); };
   $('explore').onclick = () => { goTo(PLACES[0]); $('explore').blur(); };
 
-  let shown = '';
-  function updateReadout() {
-    const { lat, lon } = directionToLatLon(view.dir);
-    const alt = view.altitude;
-    const height = alt < 1 ? `${Math.round(alt * 1000)} m` : `${alt < 10 ? alt.toFixed(1) : Math.round(alt).toLocaleString('en')} km`;
-    const sun = Math.round(view.sunAltitude);
-    const text = `${Math.abs(lat).toFixed(2)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(2)}° ${lon < 0 ? 'W' : 'E'}`
-      + `<small>${height} up · ${sun > 0 ? `sun ${sun}° high` : 'night'}</small>`;
-    if (text !== shown) { $('where').innerHTML = text; shown = text; }
-    if (document.activeElement !== slider) slider.value = view.bend;
+  const far = (km) => (km < 1 ? `${Math.round(km * 1000)} m`
+    : `${km < 10 ? km.toFixed(1) : Number(Math.round(km).toPrecision(3)).toLocaleString('en')} km`);
+  const placeAt = (dir, away) => nameOf(dir, away, terrain.getHeight(dir) <= 0);
+
+  /** What's in the middle of the view: a hill in the way, or else wherever the world curves up to meet it */
+  function gaze() {
+    const { depth } = view;
+    for (let km = 0.5; km < Math.min(depth, 300); km *= 1.2) {
+      const { dir, altitude } = view.ahead(km);
+      if (altitude < ground(dir)) return { dir, km };
+    }
+    return depth < Infinity ? { dir: view.ahead(depth).dir, km: depth } : null;
+  }
+
+  const changed = {};
+  function write(id, text, softly = false) {
+    const element = $(id);
+    if (element.textContent === text) return;
+    element.textContent = text;
+    const now = performance.now();
+    if (softly && now - (changed[id] ?? 0) > 1000) element.animate({ opacity: [0, 1] }, 500);
+    changed[id] = now;
+  }
+  let here = '';
+  let over = '';
+  // One of these at a time, or they'd take long enough to drop a frame
+  const readings = [
+    () => {
+      const { lat, lon } = view.latLon;
+      const minutes = Math.floor((((lon - directionToLatLon(view.sun).lon) / 15 + 36) % 24) * 60);
+      here = placeAt(view.dir, view.altitude);
+      write('here', here[0].toUpperCase() + here.slice(1), true);
+      write('height', `${far(view.altitude)} up, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} by the sun`);
+      write('position', `${Math.abs(lat).toFixed(2)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(2)}° ${lon < 0 ? 'W' : 'E'}`);
+    },
+    () => {
+      // Only a closed world has something overhead
+      const up = 2 * EARTH_RADIUS - view.altitude;
+      over = view.bend > 0.999 ? placeAt(view.dir.clone().negate(), up) : '';
+      write('over', over, true);
+      write('over-far', over && far(up));
+    },
+    () => {
+      const seen = gaze();
+      const ahead = seen ? placeAt(seen.dir, seen.km) : '';
+      const news = ahead !== here && ahead !== over;
+      write('ahead', news ? ahead : '', true);
+      write('ahead-far', news && seen ? far(seen.km) : '');
+    },
+    () => {
+      // How far it is to the sea, if we're low enough to hear it
+      coast = Infinity;
+      if (view.altitude > 3) return;
+      const isWet = (km, a) => terrain.getHeight(offsetDirection(view.dir, km * Math.sin(a), km * Math.cos(a))) <= 0;
+      for (const km of [0, 0.15, 0.4, 0.8, 1.5, 2.5, 4]) {
+        for (let a = 0; a < 2 * Math.PI; a += Math.PI / 6) if (isWet(km, a) && isWet(km + 1, a)) { coast = km; return; } // no mere river
+      }
+    },
+  ];
+  let turn = 0;
+  let readAt = 0;
+  function updateReadout(flying) {
+    slider.value = view.bend;
+    if (performance.now() < readAt) return;
+    readAt = performance.now() + 40;
+    if (flying) wake();
+    readings[turn]();
+    turn = (turn + 1) % readings.length;
   }
 
   // ---- frame ----
 
+  let unseen = 0; // frames since it went dark
   function frame(dt, { offline = false, cut = false, blend = null } = {}) {
     time += dt;
     let fade = 1;
@@ -259,8 +372,7 @@ async function init() {
       time = FILM_CLOCK + filmTime;
       if (filmTime >= DURATION) {
         if (recorder.isRecording) recorder.stop();
-        remain();
-        cut = true;
+        jump = { t: 1, go: remain };
       } else {
         const now = sampleFilm(filmTime, view);
         fade = now.fade;
@@ -280,31 +392,55 @@ async function init() {
     } else {
       velocity = controls.update(dt);
       if (velocity.bend) { bendTo = null; bendChosen = true; }
-      if (velocity.ahead || velocity.across || velocity.rise) hover = null;
+      const moving = velocity.ahead || velocity.across || velocity.rise;
+      if (moving) hover = null;
       if (bendTo !== null) {
         const rate = dt * (0.12 + 0.5 * (1 - Math.abs(view.bend)));
         view.bend += clamp(bendTo - view.bend, -rate, rate);
         if (view.bend === bendTo) bendTo = null;
       }
+      if (!offline) view.fov += (view.wide - view.fov) * (1 - Math.exp(-dt * 1.5));
       if (timelapse) view.sun.applyAxisAngle(new THREE.Vector3(0, 1, 0), -dt * 0.09);
-      updateReadout();
+      updateReadout(moving || velocity.bend);
     }
     if (jump) {
       jump.t += dt;
-      fade = jump.t < 0.35 ? 1 - jump.t / 0.35 : smoothstep(jump.t, 0.75, 1.8);
-      if (jump.t >= 0.35 && !jump.done) { arrive(jump.place); jump.done = true; cut = true; }
-      if (jump.t > 1.8) jump = null;
+      if (jump.go) {
+        fade *= Math.max(0, 1 - jump.t / 0.35);
+        if (jump.t > 0.35) { jump.go(); jump = { dark: true, then: jump.then }; cut = true; unseen = 0; }
+      } else if (jump.dark) {
+        // Until there's something to see, but not for ever
+        fade = 0;
+        jump.since ??= performance.now(); // not before the first frame is done: it may have shaders to compile
+        const waited = performance.now() - jump.since;
+        if ((waited > 400 && isReady() && (city.isSettled || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; }
+      } else {
+        fade *= smoothstep(jump.t, 0, 1.2);
+        if (jump.t > 0.6) name('');
+        if (jump.t > 1.2) jump = null;
+      }
     }
+    body.classList.toggle('dark', Boolean(jump?.go ?? jump?.dark));
 
     let height = ground(view.dir);
-    if (hover !== null) {
-      for (let i = 0; i < 3; i++) { view.altitude = height + hover.above; height = ground(view.dir); }
-      if (terrain.isSettled && time - hover.since > 2.5) hover = null;
+    if (hover) {
+      // Not in one step, if anybody is looking
+      const from = view.altitude;
+      stand();
+      if (fade && !offline) view.altitude = from + (view.altitude - from) * (1 - Math.exp(-dt * 2));
+      height = ground(view.dir);
+      controls.level();
+      if (!jump && terrain.isSettled) hover = null;
     }
     // Never let the film's path clip a hill that has just streamed in
     if (view.altitude < height + 0.0025) view.altitude = height + 0.0025;
-    terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : undefined, view.sun);
+    terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : jump?.dark ? 20 : undefined, view.sun);
     city.update([view.eye(aspect), ...eyes], dt);
+    // Nobody sees these, so leave the graphics card to the loading and draw only a few
+    if (jump?.dark) {
+      if (unseen++ % 8) return;
+      cut = true;
+    }
     pipeline.shared.uCloudDrift.value = 0.05 - time * 2e-6; // clear skies over the opening
     pipeline.render(view, { time, dt, fade, cut, offline, blend, groundHeight: height, outWidth: canvas.width, outHeight: canvas.height });
 
@@ -313,7 +449,7 @@ async function init() {
       score.explore({
         day: smoothstep(view.sunAltitude, -10, 12),
         wind: clamp(0.10 + 0.5 * low * Math.hypot(velocity.ahead, velocity.across) + 0.25 * low, 0, 1) * (1 - smoothstep(view.altitude, 15, 120)),
-        sea: terrain.isWet(4) ? 1 - smoothstep(view.altitude, 0.15, 3) : 0,
+        sea: (1 - smoothstep(coast, 0.3, 4)) * (1 - smoothstep(view.altitude, 0.15, 3)),
       });
     }
 
@@ -364,26 +500,67 @@ async function init() {
     return best;
   }
 
-  // Trade resolution and detail for frame rate
-  let slow = 0;
-  let fast = 0;
+  function setQuality(value) {
+    quality = value;
+    resize();
+  }
+
+  // Trade resolution for frame rate, and detail once that has gone far enough
+  const recent = [];     // how long the last frames took
+  let pace = 1000 / 30;  // the best this screen and browser can do
+  let slow = 0;          // for how many looks in a row we've been late,
+  let calm = 0;          // or all has been well
+  let before = null;     // how things were until we took away some pixels
+  let rest = 0;          // looks to wait after that didn't help
+  let raised = false;
+  let patience = 5;      // looks before we try for more
   function adapt(ms) {
     if (!adaptive || document.hidden || ms > 250) return;
-    slow = ms > 24 ? slow + 1 : Math.max(0, slow - 1);
-    fast = ms < 17.5 ? fast + 1 : 0;
-    if (slow > 25) {
+    recent.push(Math.min(ms, 50));
+    const mean = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0) / n;
+    if (recent.length > 3) pace = clamp(mean(4), 1000 / 60, pace);
+    if (recent.length < 40) return;
+    const took = mean(40);
+    recent.length = 0;
+    if (mode === 'intro') return; // the title is busy loading the film
+    if (took > pace * 1.12) {
+      if (raised && calm < 4) patience = Math.min(patience * 2, 40);
+      raised = false;
+      calm = 0;
+      slow++;
+      const least = window.devicePixelRatio < 1.5 ? 0.6 : 0.5;
+      if (before && took > before.took * 0.95) {
+        // It's the processor that's late, not the graphics: we may as well see clearly
+        setQuality(before.quality);
+        before = null;
+        rest = 8;
+      } else if (level > 0 && (quality <= least || slow > 15)) {
+        setLevel(level - 1);
+        before = null;
+        slow = 0;
+      } else if (rest > 0) rest--;
+      else if (slow > 1 && quality > least) { // once is an accident
+        before = { took, quality };
+        setQuality(Math.max(least, quality * clamp(Math.sqrt(pace / took), 0.75, 0.9)));
+      }
+    } else {
       slow = 0;
-      fast = -600;
-      if (level > 0 && quality < 0.75) setLevel(level - 1);
-      else if (quality > 0.45) { quality = Math.max(0.45, quality * 0.85); resize(); }
+      before = null;
+      if (took > pace * 1.05 || quality === 1 || ++calm < patience) return;
+      if (raised) patience = 5; // the last try went well
+      raised = true;
+      calm = 0;
+      setQuality(Math.min(1, quality * 1.1));
     }
-    if (fast > 900 && quality < 1) { quality = Math.min(1, quality * 1.1); fast = 0; resize(); }
   }
 
   let speed = null;
   if (adaptive && !params.has('manual')) {
     speed = benchmark();
-    if (!params.has('level') && level === 2 && speed > 4.5) setLevel(speed > 11 ? 0 : 1);
+    if (!params.has('level') && level === 2 && speed > 3.5) setLevel(speed > 11 ? 0 : 1);
+    // Big screens on small chips would take the film's first seconds to get used to
+    const pixels = window.innerWidth * window.innerHeight * Math.min(window.devicePixelRatio, 2) ** 2;
+    if (level < 2) quality = clamp(Math.sqrt(12e6 / (speed * pixels)), 0.5, 1);
   }
   resize();
   let last = performance.now();
@@ -410,6 +587,8 @@ async function init() {
       get isSettled() { return terrain.isSettled && city.isSettled; },
       explore() { setMode('explore'); },
       setTime(t) { time = t; },
+      setLevel,
+      setQuality,
     };
   } else {
     renderer.setAnimationLoop(loop);
@@ -422,10 +601,14 @@ async function init() {
   }
 
   const linked = fromLink();
-  if (linked && !params.has('manual')) { setMode('explore'); jump = { place: linked, t: 0.35, done: false }; }
-  $('play').disabled = false;
-  $('play').textContent = 'Begin';
-  $('explore').hidden = false;
+  if (linked && !params.has('manual')) {
+    setMode('explore');
+    jump = { t: 1, go() { arrive(linked); } };
+  } else {
+    $('play').disabled = false;
+    $('play').textContent = 'Begin';
+    $('explore').hidden = false;
+  }
   body.classList.remove('loading');
 }
 

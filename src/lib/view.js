@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { EARTH_RADIUS, DEG, latLonToDirection, directionToLatLon, frameAt } from './geo.js';
+import { EARTH_RADIUS, DEG, latLonToDirection, directionToLatLon, frameAt, offsetDirection } from './geo.js';
 
 /** Where we are, which way we look, and how the world is bent */
 export class View {
@@ -26,11 +26,50 @@ export class View {
   setSun(lat, lon) { latLonToDirection(lat, lon, this.sun); }
   get sunAltitude() { return Math.asin(THREE.MathUtils.clamp(this.dir.dot(this.sun), -1, 1)) / DEG; }
 
+  /** The vertical field of view. An upright screen would see little to the sides: open it wider */
+  opening(aspect) {
+    if (aspect >= 1) return this.fov;
+    return Math.max(this.fov, Math.min(100, (2 / DEG) * Math.atan(Math.tan((this.fov * DEG) / 2) / Math.sqrt(aspect))));
+  }
+
+  /** How wide to look when flying: wider towards the middle of the closed world, to take it all in */
+  get wide() {
+    const { smoothstep } = THREE.MathUtils;
+    return 62 + 33 * smoothstep(this.altitude, 400, 5000) * smoothstep(this.bend, 0.3, 1);
+  }
+
+  /** The point some km into the middle of the view: the place it's over, how high, and how far off along the ground */
+  ahead(km) {
+    const { k } = this;
+    const go = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quaternion()).multiplyScalar(km);
+    const out = Math.hypot(go.x, go.z) || 1e-9;
+    // From the middle of the bent world, in units of its radius
+    const down = 1 - k * (this.altitude + go.y);
+    const along = Math.atan2(out * Math.abs(k), down) / Math.abs(k);
+    return {
+      dir: offsetDirection(this.dir, (along * go.x) / out, (-along * go.z) / out),
+      altitude: (1 - Math.hypot(k * out, down)) / k, along,
+    };
+  }
+
+  /** How many km into the middle of the view the sea level is, if it's there at all */
+  get depth() {
+    const { k, altitude: h } = this;
+    const rise = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quaternion()).y;
+    // It's a sphere of curvature k that rests on the origin: k t² + 2 b t + c = 0
+    const b = rise * (k * h - 1);
+    const c = h * (k * h - 2);
+    const root = Math.sqrt(b * b - k * c);
+    const km = Math.min(...[c / (root - b), c / (-root - b)].filter((t) => t > 0));
+    // The opened world has an edge
+    return Number.isFinite(km) && this.ahead(km).along < Math.PI * EARTH_RADIUS ? km : Infinity;
+  }
+
   /** What we can see, for streaming terrain */
   eye(aspect) {
     const matrix = frameAt(this.dir).transpose()
       .multiply(new THREE.Matrix4().makeTranslation(this.dir.clone().multiplyScalar(-EARTH_RADIUS)));
-    const camera = new THREE.PerspectiveCamera(Math.min(this.fov * 1.15, 150), aspect, 1e-3, 1e5);
+    const camera = new THREE.PerspectiveCamera(Math.min(this.opening(aspect) * 1.15, 150), aspect, 1e-3, 1e5);
     camera.position.set(0, this.altitude, 0);
     this.quaternion(camera.quaternion);
     camera.updateMatrixWorld();

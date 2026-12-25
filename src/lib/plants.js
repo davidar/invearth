@@ -4,7 +4,7 @@ import { bend } from './geo.js';
 import { OTWAY, ALBERNAZ } from './sites.js';
 import { exaggeration } from './terrain.js';
 import {
-  mapVertex, mapFragment, growthFragment, plantVertex, plantFragment, plantShadowVertex,
+  mapVertex, mapFragment, plantVertex, plantFragment, plantShadowVertex,
 } from '../shaders/plants.js';
 
 const MAP_SIZE = 1024;
@@ -12,6 +12,7 @@ const MAP_REACH = [0.34, 1.7];  // km each way
 const BLOCK = 16;               // plants along the side of a block
 const HIGHEST = 1.7;            // km above the ground they can be seen from
 const PATCHES = 64;             // squares along the side of a map, for skipping bare ground
+const REACH = [0.62, 0.75, 1, 1.5]; // how far they go on, at each level of detail
 
 // Finer bushes nearby, broad clumps beyond
 const RINGS = [
@@ -131,37 +132,43 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   // ---- the map ----
   const grand = level > 2;
   const mapSize = grand ? MAP_SIZE * 2 : MAP_SIZE;
+  const most = grand ? 1200 : 512;  // blocks drawn at once: as many as can be in reach
   const maps = MAP_REACH.map((usual) => {
     const reach = grand ? usual * 1.5 : usual;
     const t = gpu.target(mapSize, mapSize, { count: 2 });
     t.textures[1].type = THREE.UnsignedByteType;
     t.textures[1].generateMipmaps = true;
     t.textures[1].minFilter = THREE.LinearMipmapLinearFilter;
-    return { reach, target: t, at: null, version: -1, view: new THREE.Vector4(0, 0, reach, 0), growth: null, asking: false };
+    return { reach, target: t, at: null, version: -1, view: new THREE.Vector4(0, 0, reach, 0), growth: null };
   });
   const flat = new THREE.Camera();
   const mapUniform = { value: new THREE.Vector3() };
+  // Never drawn, only here to have the map's shader compiled with the others
+  const scrap = new THREE.Mesh(undefined, new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, vertexShader: mapVertex, fragmentShader: mapFragment, side: THREE.DoubleSide,
+  }));
+  scrap.visible = false;
+  group.add(scrap);
 
-  // Which squares of a map anything grows on. r: bushes, g: grass
-  const patches = gpu.target(PATCHES, PATCHES, { type: THREE.UnsignedByteType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-  const growth = gpu.pass(growthFragment, { uGroundMap: { value: null }, uColorMap: { value: null }, uFine: { value: 0 } }, { PATCHES });
-  function findGrowth(map) {
-    if (map.asking) return;
-    map.asking = true;
-    growth.uniforms.uGroundMap.value = map.target.textures[0];
-    growth.uniforms.uColorMap.value = map.target.textures[1];
-    growth.uniforms.uFine.value = map === maps[0] ? 1 : 0;
-    gpu.draw(growth, patches);
-    const { at, version } = map;
-    gpu.renderer.readRenderTargetPixelsAsync(patches, 0, 0, PATCHES, PATCHES, new Uint8Array(PATCHES * PATCHES * 4)).then((data) => {
-      map.asking = false;
-      map.growth = { at, data };
-      if (map.version !== version) map.stale = true;
-    }, () => { map.asking = false; });
+  /** Mark the squares of a map that anything could grow on: 1 for bushes, 2 for grass */
+  function findGrowth(map, { x, z, cos, sin }) {
+    const data = new Uint8Array(PATCHES * PATCHES);
+    const scale = PATCHES / (map.reach * 2);
+    const to = (v) => THREE.MathUtils.clamp(Math.floor(v * scale), 0, PATCHES - 1);
+    terrain.eachPlot(map.reach, (what, east, south, half) => {
+      const px = x - map.at[0] + east * cos - south * sin + map.reach;
+      const pz = z - map.at[1] + east * sin + south * cos + map.reach;
+      const r = half * (Math.abs(cos) + Math.abs(sin));
+      if (px + r < 0 || pz + r < 0 || px - r > map.reach * 2 || pz - r > map.reach * 2) return;
+      for (let j = to(pz - r); j <= to(pz + r); j++) {
+        for (let i = to(px - r); i <= to(px + r); i++) data[j * PATCHES + i] |= what;
+      }
+    });
+    map.growth = { at: map.at, data };
   }
 
   /** Could anything grow on a square of ground? Yes, until we know better. */
-  function grows(cx, cz, half, channel) {
+  function grows(cx, cz, half, what) {
     for (const { growth: known, reach } of maps) {
       if (!known) continue;
       const scale = PATCHES / (reach * 2);
@@ -171,7 +178,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
       const j1 = Math.floor((cz + half - known.at[1] + reach) * scale);
       if (i0 < 1 || j0 < 1 || i1 >= PATCHES - 1 || j1 >= PATCHES - 1) continue;
       for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) if (known.data[(j * PATCHES + i) * 4 + channel]) return true;
+        for (let i = i0; i <= i1; i++) if (known.data[j * PATCHES + i] & what) return true;
       }
       return false;
     }
@@ -181,13 +188,13 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   function survey(frame) {
     const { x, z } = frame.ground;
     const version = terrain.version + city.version * 1e6;
-    for (const map of maps) {
+    for (const [i, map] of maps.entries()) {
       const step = (map.reach * 2) / mapSize * 32;
       const want = [Math.round(x / step) * step, Math.round(z / step) * step];
       const moved = !map.at || Math.hypot(want[0] - map.at[0], want[1] - map.at[1]) > map.reach * 0.14;
       if (moved || map.version !== version) {
         // Not every frame while tiles pour in
-        if (!moved && !frame.offline && frame.index % 12) { /* later */ } else {
+        if (!moved && !frame.offline && (frame.index + i * 6) % 12) { /* later */ } else {
           map.at = want;
           map.version = version;
           mapUniform.value.set(x - want[0], z - want[1], map.reach);
@@ -198,10 +205,9 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
           });
           city.survey(mapUniform, frame.matrix, map.reach * 1.5, (scene) => gpu.renderer.render(scene, flat));
           map.view.w = 1;
-          map.stale = true;
+          findGrowth(map, frame.ground);
         }
       }
-      if (map.stale && !map.asking && !frame.offline) { map.stale = false; findGrowth(map); }
       map.view.x = x - map.at[0];
       map.view.y = z - map.at[1];
     }
@@ -210,53 +216,59 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   // ---- plants ----
   const common = {
     uK: shared.uK, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uTime: shared.uTime,
-    uFrame: shared.uFrame, uNoise: shared.uNoise, uExag: { value: 1 }, uHigh: { value: new THREE.Vector3() }, uHeath: { value: 0 },
+    uFrame: shared.uFrame, uNoise: shared.uNoise, uExag: { value: 1 }, uHigh: { value: new THREE.Vector3() }, uScale: { value: 1 }, uHeath: { value: 0 },
     uMap0: { value: maps[0].target.textures[0] }, uMap1: { value: maps[1].target.textures[0] },
     uColor0: { value: maps[0].target.textures[1] }, uColor1: { value: maps[1].target.textures[1] },
     uMapView0: { value: maps[0].view }, uMapView1: { value: maps[1].view },
   };
-  const cells = new Float32Array(BLOCK * BLOCK * 2);
-  for (let i = 0; i < BLOCK * BLOCK; i++) cells.set([i % BLOCK, Math.floor(i / BLOCK)], i * 2);
-  const cellAttribute = new THREE.InstancedBufferAttribute(cells, 2);
   const [domes, tufts] = [[lump(), bush(4, 0), bush(11, 0, 13), bush(17, 0, 26, true)], [tuft(7), tuft(13)]].map((shapes) => shapes.map((shape) => {
-    const g = new THREE.InstancedBufferGeometry();
+    const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(shape.position, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(shape.normal, 3));
     g.setAttribute('aSpray', new THREE.Float32BufferAttribute(shape.spray, 1));
     g.setIndex(shape.index);
-    g.setAttribute('aCell', cellAttribute);
-    g.instanceCount = BLOCK * BLOCK;
     return g;
   }));
 
   const clear = { bushes: { value: new THREE.Vector3() }, grass: { value: new THREE.Vector3() } }; // yards
-  const pools = { bushes: [], grass: [] };
-  const used = { bushes: 0, grass: 0 };
-  function block(kind) {
-    const pool = pools[kind];
-    if (used[kind] < pool.length) return pool[used[kind]++];
-    const defines = kind === 'grass' ? { GRASS: 1 } : {};
+  const outfits = RINGS.map(({ cell, grass }) => {
     const uniforms = {
-      ...common,
-      uBlock: { value: new THREE.Vector2() }, uBlockId: { value: new Int32Array(2) }, uCell: { value: 0 },
-      uReachIn: { value: new THREE.Vector4() }, uClear: clear[kind], uPixel: shared.uPixel,
+      ...common, uCell: { value: cell }, uReachIn: { value: new THREE.Vector4() }, uClear: grass ? clear.grass : clear.bushes, uPixel: shared.uPixel,
     };
     const look = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: plantVertex, fragmentShader: plantFragment, uniforms, defines, side: THREE.DoubleSide,
+      glslVersion: THREE.GLSL3, vertexShader: plantVertex, fragmentShader: plantFragment, uniforms,
+      defines: grass ? { BLOCK, GRASS: 1 } : { BLOCK }, side: THREE.DoubleSide,
     });
-    const shadow = kind === 'grass' ? null : new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: plantShadowVertex, fragmentShader: 'void main() {}', uniforms, colorWrite: false,
+    const shadow = grass ? null : new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: plantShadowVertex, fragmentShader: 'void main() {}', uniforms, defines: { BLOCK }, colorWrite: false,
       side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4,
     });
-    const mesh = new THREE.Mesh(domes[2], look);
-    mesh.frustumCulled = false;
-    mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
-    mesh.userData = { look, shadow, sphere: new THREE.Sphere(), on: false, shapes: [null, domes[1], domes[0]] };
-    group.add(mesh);
-    pool.push(mesh);
-    used[kind]++;
-    return mesh;
+    return { look, shadow, reach: uniforms.uReachIn.value };
+  });
+
+  // Blocks that look alike are drawn all at once, in each pass
+  const crowds = new Map();
+  function crowdOf(pass, ring, shape) {
+    const key = `${pass} ${ring} ${shape}`;
+    let crowd = crowds.get(key);
+    if (!crowd) {
+      const geometry = new THREE.InstancedBufferGeometry().copy((RINGS[ring].grass ? tufts : domes)[shape]);
+      const corners = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4, false, BLOCK * BLOCK).setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('aBlock', corners);
+      const mesh = new THREE.Mesh(geometry, outfits[ring][pass < 2 ? 'look' : 'shadow']);
+      mesh.frustumCulled = mesh.visible = false;
+      mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
+      group.add(mesh);
+      crowd = { pass, mesh, corners, count: 0 };
+      crowds.set(key, crowd);
+    }
+    return crowd;
   }
+  for (const [pass, ring, shape] of [[1, 0, 2], [1, 2, 0], [2, 0, 1]]) crowdOf(pass, ring, shape); // to be compiled in time
+
+  const pool = [];
+  let blocks = [];      // those in reach, nearest first
+  let scale = REACH[level];
 
   const sphere = new THREE.Sphere();
   return {
@@ -265,12 +277,14 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     level,
     prepare(frame) {
       const { view, clearance, frustum, altitude } = frame;
-      used.bushes = used.grass = 0;
+      blocks = [];
       group.visible = clearance < HIGHEST && altitude < 6;
       // From higher up they thin out, having melted into the photograph first
       const { smoothstep } = THREE.MathUtils;
       common.uHigh.value.set(smoothstep(clearance, 0.8, HIGHEST), smoothstep(clearance, 0.3, 0.8), smoothstep(clearance, 0.1, 0.24));
-      const scale = [0.45, 0.75, 1, 1.5][this.level];
+      const more = REACH[this.level] - scale;
+      scale += frame.still || frame.offline ? more : THREE.MathUtils.clamp(more, -frame.dt * 0.15, frame.dt * 0.15);
+      common.uScale.value = Math.min(scale, 1);
       if (group.visible) {
         survey(frame);
         common.uExag.value = exaggeration(altitude);
@@ -280,12 +294,12 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
         common.uHeath.value = site === OTWAY ? 1 : 0;
         clear.bushes.value.set(-x, -z, site === OTWAY ? 0.0098 : site === ALBERNAZ ? 1.2 : 0);
         clear.grass.value.set(-x, -z, site === OTWAY ? 0.0075 : site === ALBERNAZ ? 0.017 : 0);
-        for (const ring of RINGS) {
-          if (ring.grass && clearance > ring.reach[3] * scale) continue;
-          const kind = ring.grass ? 'grass' : 'bushes';
+        RINGS.forEach((ring, r) => {
+          if (ring.grass && clearance > ring.reach[3] * scale) return;
           const side = ring.cell * BLOCK;
           const reach = ring.reach.map((v) => (v > 0 ? v * scale : v));
           const far = reach[3];
+          outfits[r].reach.fromArray(reach);
           const i0 = Math.floor((x - far) / side);
           const i1 = Math.floor((x + far) / side);
           const j0 = Math.floor((z - far) / side);
@@ -298,30 +312,44 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
               const cz = bz + side / 2;
               const away = Math.hypot(cx, cz);
               if (away - side * 0.71 > far || away + side * 0.71 < reach[0]) continue;
-              if (!frame.offline && !grows(cx + x, cz + z, side / 2, ring.grass ? 1 : 0)) continue;
+              if (!frame.offline && !grows(cx + x, cz + z, side / 2, ring.grass ? 2 : 1)) continue;
               // In view? Ground height isn't known here, so allow for the slope
               sphere.center.set(cx * cos + cz * sin, frame.groundHeight, -cx * sin + cz * cos);
               bend(sphere.center, view.k, sphere.center);
               sphere.radius = side * 0.75 + 0.012 + Math.min(away * 0.35, 0.09);
               const seen = frustum.intersectsSphere(sphere);
               if (!seen && (ring.grass || away > 0.16)) continue; // out of sight, bushes still cast shadows
-              const mesh = block(kind);
-              mesh.userData.seen = seen;
-              const u = mesh.material.uniforms ?? mesh.userData.look.uniforms;
-              u.uBlock.value.set(bx, bz);
-              u.uBlockId.value[0] = i * BLOCK;
-              u.uBlockId.value[1] = j * BLOCK;
-              u.uCell.value = ring.cell;
-              u.uReachIn.value.fromArray(reach);
               const eye = Math.hypot(Math.max(0, away - side * 0.7), clearance);
-              mesh.userData.shapes[0] = ring.grass ? tufts[eye < 0.03 ? 1 : 0] : domes[Math.min(ring.detail.find(([d]) => eye < (grand ? d * 3.6 : d))[1], this.level + 1)];
-              mesh.userData.sphere.copy(sphere);
-              mesh.renderOrder = away;
+              const block = pool[blocks.length] ??= { sphere: new THREE.Sphere(), corner: [] };
+              block.ring = r;
+              block.shape = ring.grass ? (eye < 0.03 ? 1 : 0) : Math.min(ring.detail.find(([d]) => eye < d * (grand ? 3.6 : scale))[1], this.level + 1);
+              block.corner = [bx, bz, i * BLOCK, j * BLOCK];
+              block.sphere.copy(sphere);
+              block.seen = seen;
+              block.away = away;
+              blocks.push(block);
             }
           }
-        }
+        });
+        blocks.sort((a, b) => a.away - b.away);
       }
-      for (const kind in pools) pools[kind].forEach((mesh, i) => { mesh.visible = mesh.userData.on = i < used[kind]; });
+    },
+
+    /** Draw the blocks that pass a test. Passes: 0 and 1 to look at, 2 and 3 near and far shadows */
+    sift(test, pass) {
+      for (const crowd of crowds.values()) crowd.mesh.visible = false;
+      for (const { sphere: s, seen, ring, shape, corner, away } of blocks) {
+        if ((pass > 1 && RINGS[ring].grass) || !test(s, seen)) continue;
+        const crowd = crowdOf(pass, ring, pass > 1 ? 3 - pass : shape);
+        if (!crowd.mesh.visible) { crowd.mesh.visible = true; crowd.count = 0; crowd.mesh.renderOrder = away; }
+        if (crowd.count < most) crowd.corners.array.set(corner, crowd.count++ * 4);
+      }
+      for (const { mesh, corners, count } of crowds.values()) {
+        if (!mesh.visible) continue;
+        mesh.geometry.instanceCount = count * BLOCK * BLOCK;
+        corners.addUpdateRange(0, count * 4);
+        corners.needsUpdate = true;
+      }
     },
   };
 }

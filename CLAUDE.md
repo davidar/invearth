@@ -46,6 +46,11 @@ Notes
 - `level` (0 to 2) is how much detail to draw: chosen by timing the title at start-up, lowered if
   frames run slow, and resolution adapts within it. `?level=` and `?scale=1` pin them. Level 3 is
   for rendering video and never chosen live
+- Below level 2 the shadow maps take turns, the sea takes a few frames over a new surface when seen
+  from higher up, and targets are half floats. `offline` frames never spread work, so that stills
+  and video always come out the same
+- `use()` compiles every shader before the title shows. Anything drawn later for the first time
+  would make the film falter
 - Water and coated glass reflect what's on screen (`reflection()`), then the small sky map.
   `openness()` darkens corners. Both cost nothing at level 0
 - In the hollow world a ray that never leaves the air is split at its highest point, or clouds near
@@ -68,16 +73,24 @@ Notes
   Windows are drawn by the shader, coated glass has its own kind in the normal's w (3.7)
 - Harbours, found on the night map, have calmer water. Rivers and lakes are only fetched when
   exploring. No plants grow where a building stands: footprints are blanked out of the plants' map
-- `lib/gazetteer.js` - Names of places, to say where we are
 
 ## The rest
 - `lib/film.js` - The film: path, captions, timing. `lib/view.js` - Camera state
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
-  `lib/plants.js` - Bushes and grass, instanced where the photograph is green; blocks of bare
-  ground are skipped using a small map read back from the GPU. `lib/birds.js`, `lib/traffic.js`
+  `lib/plants.js` - Bushes and grass, instanced where the photograph is green; blocks that look
+  alike are drawn all at once, and those on bare ground skipped: tile workers mark where anything
+  could grow (`plots`). `lib/birds.js`, `lib/traffic.js`
 - `lib/score.js` plays `public/audio`; the film's clock follows it. The music is made by
   `tools/score` (`publish.sh` renders and encodes it all, about a minute)
-- `lib/controls.js` - Flying. `src/main.js` - Modes, interface, links. `lib/places.js` - Places
+- `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
+  lift us over them (`follow()`). `src/main.js` - Modes, interface, links. `lib/places.js` - Places
+- Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. `hover`
+  keeps our height while the ground is still changing under us
+- `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
+  view (`view.depth`, `view.ahead()`) and what's overhead. `readings` in main.js take turns, so that
+  no frame pays for them all. New names need letters that are in `public/fonts/serif.woff2`
+- Phones start at level 0 with a smaller cloud map. Touch screens get a pad to fly with; what's
+  different about them is under "Touch" in style.css. An upright screen sees more (`view.opening`)
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, 16 moments blended into each
   frame, the sun moving across its disc between them. About an hour
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
@@ -102,7 +115,10 @@ Notes
    spectrum and the sea lost its crests. It's written as one complex product now
 11. **Relief must be level on average.** Where one kind gives way to another, a difference between
    their averages becomes a step, drawn as a dark line
-12. **As the world passes through flat** (about 55.8 s) rays run for a million km. Check that moment
+12. **Never read back from the GPU**, or ask a program anything after the start: each such question
+   waits for all work in flight. Three does it by itself on a program's first use, and goes over
+   every point of a mesh it has no bounding sphere for, even one it isn't to cull
+13. **As the world passes through flat** (about 55.8 s) rays run for a million km. Check that moment
    after touching anything that divides by uK
 
 ## Locations

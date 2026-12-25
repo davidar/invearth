@@ -5,12 +5,12 @@
  */
 export const PLACES = [
   { name: 'Cape Otway', lat: -38.8618, lon: 143.5145, above: 0.05, heading: -36, pitch: 14, sun: [-23.4, -121] },
-  { name: 'Ponta do Albernaz', lat: 39.51983, lon: -31.23352, alt: 0.102, heading: -75, pitch: 11, sun: [-23.4, -144] },
+  { name: 'Ponta do Albernaz', lat: 39.5196, lon: -31.2329, alt: 0.15, heading: -74, pitch: 7, sun: [-23.4, -144] },
   { name: 'Everest', lat: 27.86, lon: 86.79, above: 2.6, heading: 22, pitch: 2, sun: [8, 140] },
-  { name: 'Grand Canyon', lat: 36.066, lon: -112.135, above: 0.5, heading: 28, pitch: -7, sun: [12, -178] },
-  { name: 'Mount Fuji', lat: 35.18, lon: 138.62, above: 2.2, heading: 35, pitch: 6, sun: [-5, -165] },
-  { name: 'Patagonia', lat: -49.33, lon: -72.87, above: 0.9, heading: -70, pitch: 8, sun: [-23, -10] },
+  { name: 'Grand Canyon', lat: 36.215, lon: -113.03, above: 0.7, heading: 262, pitch: -10, sun: [10, -50] },
+  { name: 'Mount Fuji', lat: 35.4, lon: 138.565, above: 0.9, heading: 107, pitch: 9, sun: [-20, 120] },
+  { name: 'Paris before dawn', lat: 48.8465, lon: 2.258, above: 0.8, heading: 63, pitch: -1, sun: [14, 143] },
   { name: 'The Alps', lat: 46.005, lon: 7.765, above: 1.1, heading: 246, pitch: 4, sun: [15, 62] },
-  { name: 'Nile by night', lat: 27.5, lon: 31.3, alt: 420, heading: 0, pitch: -14, sun: [-20, -145] },
-  { name: 'Centre of the world', lat: 10, lon: -140, alt: 5600, heading: 40, pitch: -30, fov: 95, sun: [-12, -150] },
+  { name: 'Nile by night', lat: 26, lon: 32.3, alt: 150, heading: -20, pitch: -15, sun: [-20, -145] },
+  { name: 'Centre of the world', lat: 10, lon: -140, alt: 5600, heading: 40, pitch: -30, sun: [-12, -150] },
 ];

@@ -109,8 +109,10 @@ function noise(x, y) {
   const j = Math.floor(y);
   const u = smooth(x - i);
   const v = smooth(y - j);
-  const a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * u;
-  const b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * u;
+  const p = hash(i, j);
+  const q = hash(i, j + 1);
+  const a = p + (hash(i + 1, j) - p) * u;
+  const b = q + (hash(i + 1, j + 1) - q) * u;
   return (a + (b - a) * v) * 2 - 1;
 }
 function fbm(x, y, octaves) {
@@ -125,46 +127,56 @@ function fbm(x, y, octaves) {
   return sum;
 }
 
+/** An outline as numbers in a row, which are much quicker to go through: start, direction and length squared of each edge */
+function trace(line) {
+  return Float64Array.from(line.slice(1).flatMap(([x, y], i) => {
+    const [bx, by] = [x - line[i][0], y - line[i][1]];
+    return [...line[i], bx, by, bx * bx + by * by];
+  }));
+}
 /**
  * Distance to an open outline, and whether we're on the land side of it. The
  * distance is a blend of those to all its parts: that to the nearest alone has
  * a sharp crease wherever another becomes the nearest.
  */
 function measure(line, x, y) {
+  const edges = line.edges ??= trace(line);
   let best = Infinity;
-  let side = 0;
+  let nearest = 0;
+  let end = false;
   let sum = 0;
-  for (let i = 0; i + 1 < line.length; i++) {
-    const [ax, ay] = line[i];
-    const bx = line[i + 1][0] - ax;
-    const by = line[i + 1][1] - ay;
-    const px = x - ax;
-    const py = y - ay;
-    const t = Math.min(1, Math.max(0, (px * bx + py * by) / (bx * bx + by * by)));
-    const d = (px - bx * t) ** 2 + (py - by * t) ** 2;
-    sum += 1 / (d + 1e-9) ** 3;
+  for (let i = 0; i < edges.length; i += 5) {
+    const px = x - edges[i];
+    const py = y - edges[i + 1];
+    const bx = edges[i + 2];
+    const by = edges[i + 3];
+    const t = Math.min(1, Math.max(0, (px * bx + py * by) / edges[i + 4]));
+    const dx = px - bx * t;
+    const dy = py - by * t;
+    const d = dx * dx + dy * dy;
+    const near = 1 / (d + 1e-9);
+    sum += near * near * near;
     if (d < best - 1e-6) {
       best = d;
-      side = bx * py - by * px;
-      // The nearest point is a corner. Off a left turn you're on the left only
-      // if you're left of both edges; off a right turn, of either.
-      if (t === 1 && i + 2 < line.length) {
-        const cx = line[i + 2][0] - line[i + 1][0];
-        const cy = line[i + 2][1] - line[i + 1][1];
-        const qx = x - line[i + 1][0];
-        const qy = y - line[i + 1][1];
-        const next = cx * qy - cy * qx;
-        const turn = bx * cy - by * cx;
-        side = turn > 0 ? Math.min(side, next) : Math.max(side, next);
-      }
+      nearest = i;
+      end = t === 1;
     }
+  }
+  const sideOf = (i) => edges[i + 2] * (y - edges[i + 1]) - edges[i + 3] * (x - edges[i]);
+  let side = sideOf(nearest);
+  // The nearest point is a corner. Off a left turn you're on the left only
+  // if you're left of both edges; off a right turn, of either.
+  const after = nearest + 5;
+  if (end && after < edges.length) {
+    const turn = edges[nearest + 2] * edges[after + 3] - edges[nearest + 3] * edges[after + 2];
+    side = turn > 0 ? Math.min(side, sideOf(after)) : Math.max(side, sideOf(after));
   }
   return [sum ** (-1 / 6), side < 0];
 }
 
 /** Height in metres near a lighthouse, given what the elevation data says */
 export function sculpt(site, x, y, dem) {
-  const away = Math.hypot(x, y);
+  const away = Math.sqrt(x * x + y * y); // hypot is slow
   if (away > site.radius[1]) return dem;
   const w = 1 - smooth((away - site.radius[0]) / (site.radius[1] - site.radius[0]));
 
@@ -190,6 +202,7 @@ export function sculpt(site, x, y, dem) {
     }
   }
   for (const [rx, ry, r, top] of site.reefs) {
+    if ((x - rx) ** 2 + (y - ry) ** 2 > (2.4 * r) ** 2) continue; // out of reach, however ragged it is
     const d = Math.hypot(x - rx, y - ry) / (r * (1 + 0.5 * noise(x / 7, y / 7)));
     if (d < 1.6) h = Math.max(h, top * (1 - d * d) + 0.9 * noise(x / 5, y / 5) - 0.2);
   }

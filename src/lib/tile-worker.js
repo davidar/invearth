@@ -15,6 +15,7 @@ const ROW = SEGMENTS + 1;
 const SKIRT = SEGMENTS * 4;
 const DEM = 256;   // samples across an elevation tile
 const FINE = 128;  // samples across tiles deeper than the elevation data goes
+const PLOTS = 16;  // squares across a tile, for finding bare ground
 
 const BORDER = 12;  // of the neighbours, round a coast
 const WIDE = DEM + 2 * BORDER;
@@ -41,7 +42,7 @@ self.onmessage = async ({ data: job }) => {
     ]);
     const tile = build(job, satellite, elevation, job.coast && await coast(job.coast).catch(() => null), mapped);
     const buffers = new Set(satellite ? [satellite] : []);
-    for (const a of [tile.positions, tile.heights, tile.slope, tile.grid, tile.base]) buffers.add(a.buffer);
+    for (const a of [tile.positions, tile.heights, tile.slope, tile.grid, tile.base, tile.plots]) if (a) buffers.add(a.buffer);
     self.postMessage({ id: job.id, satellite, ...tile }, [...buffers]);
   } catch (error) {
     self.postMessage({ id: job.id, error: error.message, status: error.status ?? 0 });
@@ -256,7 +257,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
       // spreads gentle slopes over more of the 8 bits
       const east = 3 * (grid[j * n + right] - grid[j * n + left]) / ((right - left) * spacing);
       const north = 3 * (grid[up * n + i] - grid[down * n + i]) / ((down - up) * spacing);
-      const len = Math.hypot(east, north, 1);
+      const len = Math.sqrt(east * east + north * north + 1);
       let wet = water[k];
       if (mapped) wet = water[k] || mapped[k] ? 1 : 0;
       else if (!wet && colour && Math.abs(east) + Math.abs(north) < 0.02) {
@@ -271,6 +272,8 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
       write(k * 4 + 3, 255);
     }
   }
+
+  const plots = colour && z >= 12 ? findPlots(colour, grid, water, n) : null;
 
   // ---- mesh: sea-level positions relative to the tile's centre, and heights ----
   for (let i = 0; i < grid.length; i++) grid[i] /= 1000;
@@ -328,7 +331,31 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
 
   let peak = 0;
   for (let i = 0; i < grid.length; i++) if (grid[i] > peak) peak = grid[i];
-  return { positions, heights, slope, grid, base, n, peak, wet: water.includes(1), mapped: !!mapped };
+  return { positions, heights, slope, grid, base, n, peak, wet: water.includes(1), mapped: !!mapped, plots };
+}
+
+/**
+ * Which squares of a tile plants could grow on: 1 for bushes, 2 for grass. The
+ * rules are those of shaders/plants.js, somewhat relaxed: this is only for
+ * skipping ground that's sure to be bare.
+ */
+const LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i < 11 ? i / 3294.6 : ((i / 255 + 0.055) / 1.055) ** 2.4));
+function findPlots(colour, grid, water, n) {
+  const plots = new Uint8Array(PLOTS * PLOTS);
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const k = j * n + i;
+      if (water[k] || grid[k] < 1) continue;
+      const r = LINEAR[colour[k * 4]];
+      const g = LINEAR[colour[k * 4 + 1]];
+      const b = LINEAR[colour[k * 4 + 2]];
+      const light = 0.25 * r + 0.6 * g + 0.15 * b;
+      const green = (g - 0.5 * (r + b)) / (g + 0.004);
+      if (green < -0.08 || light > 0.23) continue;
+      plots[Math.floor((j * PLOTS) / n) * PLOTS + Math.floor((i * PLOTS) / n)] |= green > 0.03 && light < 0.12 ? 3 : 2;
+    }
+  }
+  return plots;
 }
 
 /** A half-precision float, for numbers from 0 to 1 */

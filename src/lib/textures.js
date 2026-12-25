@@ -4,9 +4,9 @@ import { MAPBOX_TOKEN, satelliteUrl, loadBitmap } from './mapbox.js';
 const BASE = import.meta.env.BASE_URL;
 
 /** Load an equirectangular map, shrinking it if it's too big for the GPU */
-export async function loadMap(name, renderer, { gray = false, maxWidth = 8192 } = {}) {
+export async function loadMap(name, renderer, { gray = false } = {}) {
   let bitmap = await loadBitmap(`${BASE}textures/${name}`, { imageOrientation: 'flipY' });
-  const width = Math.min(maxWidth, renderer.capabilities.maxTextureSize);
+  const width = renderer.capabilities.maxTextureSize;
   if (bitmap.width > width) {
     const full = bitmap;
     bitmap = await createImageBitmap(full, {
@@ -22,14 +22,15 @@ export async function loadMap(name, renderer, { gray = false, maxWidth = 8192 } 
   if (gray) texture.format = THREE.RedFormat; // a quarter of the memory
   else texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
+  texture.onUpdate = () => bitmap.close(); // the graphics card has it now, and it's over 100 MB
   return texture;
 }
 
 /** The whole world at zoom 3, left in Web Mercator; the shader reprojects it */
-export async function loadMercatorMap(onProgress) {
+export async function loadMercatorMap(onProgress, sharp = true) {
   if (!MAPBOX_TOKEN) return null;
   const n = 8;
-  const size = 512;
+  const size = sharp ? 512 : 256;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = n * size;
   const ctx = canvas.getContext('2d');
@@ -41,7 +42,7 @@ export async function loadMercatorMap(onProgress) {
     const x = i % n;
     const y = Math.floor(i / n);
     try {
-      const tile = await loadBitmap(satelliteUrl(3, x, y));
+      const tile = await loadBitmap(satelliteUrl(3, x, y, sharp));
       ctx.drawImage(tile, x * size, y * size, size, size);
       tile.close();
     } catch {
@@ -54,5 +55,6 @@ export async function loadMercatorMap(onProgress) {
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.anisotropy = 8;
+  texture.onUpdate = () => { canvas.width = 0; };
   return texture;
 }

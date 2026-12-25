@@ -77,7 +77,7 @@ export const cloudDensityChunk = /* glsl */ `
   float cloudDensity(vec3 dir, float h, bool detail, float fine) {
     float y = (h - CLOUD_LO) / (CLOUD_HI - CLOUD_LO);
     if (y <= 0.0 || y >= 1.0) return 0.0;
-    float c = textureLod(uCloudMap, cloudUv(dir), log2(max(cloudPixel / 4.9, 1.0))).r;
+    float c = textureLod(uCloudMap, cloudUv(dir), log2(max(cloudPixel / cloudMapPixel(), 1.0))).r;
     if (c < 0.05) return 0.0;
     c = smoothstep(0.05, 0.85, c);
     // Thin weather stays low and flat; thick weather towers
@@ -283,7 +283,7 @@ export const cloudFilterFragment = /* glsl */ `
     if (uReset < 0.5 && before(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, t, uv)) {
       vec4 slack = 1.7 * sd + vec4(min(vec3(0.004), 0.0001 + 0.04 * m1.rgb), 0.001);   // as below
       vec4 old = clamp(texture(uLightBefore, uv), m1 - slack, m1 + slack);
-      float oldDepth = texelFetch(uDepthBefore, ivec2(uv * vec2(last + 1)), 0).r;
+      float oldDepth = texelFetch(uDepthBefore, ivec2(uv * vec2(textureSize(uDepthBefore, 0))), 0).r;
       const float FRESH = 0.09;
       float wOld = oldDepth < NONE ? (1.0 - old.a) * (1.0 - FRESH) : 0.0, wNow = depth < NONE ? (1.0 - now.a) * FRESH : 0.0;
       if (wOld + wNow > 1e-5) depth = (oldDepth * wOld + depth * wNow) / (wOld + wNow);
@@ -294,8 +294,14 @@ export const cloudFilterFragment = /* glsl */ `
   }
 `;
 
+// The distance of nothing at all, as large as a half float will hold
+export const neverChunk = /* glsl */ `
+  const float NEVER = 6.0e4;
+`;
+
 export const taaFragment = /* glsl */ `
   ${worldChunk}
+  ${neverChunk}
   ${viewChunk}
   ${reprojectChunk}
   uniform sampler2D uCurrent;
@@ -321,6 +327,8 @@ export const taaFragment = /* glsl */ `
       t = min(t, abs(s.a));
       alive = alive || s.a < 0.0;
     }
+    if (t > 2.0 * R) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
+    if (t > NEVER * 0.99) t = FAR;
     m1 /= 9.0;
     vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
     vec3 now = squash(cur.rgb);

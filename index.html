@@ -19,29 +19,46 @@
       <button id="play" disabled>Loading</button>
       <button id="explore" hidden>Explore on your own</button>
     </div>
-    <p id="hint">Four minutes, best with sound</p>
+    <p id="hint">Four minutes, best with sound<span class="upright"> and your phone on its side</span></p>
   </main>
   <p id="caption" aria-live="polite"></p>
+  <p id="name" aria-live="polite"></p>
+  <p id="pause">Paused. Click to go on, or drag to look around for yourself.</p>
   <section id="end" aria-hidden="true">
     <h2>Inverted Earth</h2>
     <p>Cape Otway Lighthouse, Australia<br>Farol da Ponta do Albernaz, Azores</p>
     <small>Imagery © Mapbox, © OpenStreetMap, © Maxar<br>Planet maps by Solar System Scope, CC BY 4.0</small>
   </section>
   <div id="hud">
-    <div id="where"></div>
+    <section id="where" aria-label="Where you are">
+      <h2 id="here"></h2>
+      <p id="height"></p>
+      <p id="position"></p>
+      <p class="seen"><span>Ahead</span><b id="ahead"></b><i id="ahead-far"></i></p>
+      <p class="seen"><span>Overhead</span><b id="over"></b><i id="over-far"></i></p>
+    </section>
     <nav id="places" aria-label="Places"></nav>
-    <label id="bend"><span>Earth</span><input type="range" min="-1" max="1" step="0.001" aria-label="Bend the world"><span>Inside out</span></label>
-    <div id="buttons">
-      <button data-key="KeyF" title="F">Film</button>
-      <button data-key="KeyT" title="T">Run time</button>
-      <button data-key="KeyN" title="N">Sun now</button>
-      <button data-key="KeyM" title="M">Mute</button>
-      <button data-key="KeyL" title="L">Copy link</button>
-      <button data-key="KeyP" title="P">Photo</button>
-      <button data-key="KeyV" title="V">Record</button>
-      <button data-key="KeyH" title="H">Hide</button>
+    <dl id="keys">
+      <dt>Drag</dt><dd>look around</dd>
+      <dt>W A S D</dt><dd>fly</dd>
+      <dt>Q E</dt><dd>up and down, or the wheel</dd>
+      <dt>B</dt><dd>turn the world inside out</dd>
+    </dl>
+    <div id="pad" aria-label="Fly"><i></i></div>
+    <div id="tools">
+      <p id="fingers">Drag to look around, use the pad to fly, pinch for height</p>
+      <label id="bend"><span>Earth</span><input type="range" min="-1" max="1" step="0.001" aria-label="Bend the world"><span>Inside out</span></label>
+      <div id="buttons">
+        <button data-key="KeyF" title="Play the film (F)">Film</button>
+        <button data-key="KeyT" title="Let the hours run (T)">Run time</button>
+        <button data-key="KeyN" title="Put the sun where it is at this moment (N)">Sun now</button>
+        <button data-key="KeyL" title="Copy a link to exactly this view (L)">Copy link</button>
+        <button data-key="KeyP" title="Save a picture (P)">Photo</button>
+        <button data-key="KeyV" title="Play the film and save it as a video (V)">Record film</button>
+        <button data-key="KeyM" title="Sound off or on (M)">Mute</button>
+        <button data-key="KeyH" title="Hide all this until you click or press H again">Hide</button>
+      </div>
     </div>
-    <p id="keys">Drag to look · WASD to fly · Q/E or wheel for height, all the way through the middle · B turns the world inside out</p>
   </div>
   <footer id="credits">
     <a href="https://www.mapbox.com/about/maps/">© Mapbox</a>

@@ -11,18 +11,20 @@ import {
 } from '../shaders/passes.js';
 import { compositeFragment } from '../shaders/composite.js';
 
-const { FloatType, LinearFilter, NearestFilter } = THREE;
+const { FloatType, HalfFloatType, LinearFilter, NearestFilter } = THREE;
 // How hard to work, from phones to proper graphics cards
 const LEVELS = [
-  { shadowSize: 1024, cloudSteps: 24, cloudScale: 0.5, mirror: 0, around: 0 },
-  { shadowSize: 2048, cloudSteps: 36, cloudScale: 0.5, mirror: 9, around: 6 },
-  { shadowSize: 2048, cloudSteps: 52, cloudScale: 1, mirror: 14, around: 10 },
-  { shadowSize: 4096, cloudSteps: 100, cloudScale: 1, mirror: 24, around: 20 },   // for rendering video
+  { shadowSize: 1024, cloudSteps: 24, cloudScale: 0.5, airSteps: 6, mirror: 0, around: 0, type: HalfFloatType },
+  { shadowSize: 2048, cloudSteps: 36, cloudScale: 0.5, airSteps: 6, mirror: 9, around: 6, type: HalfFloatType },
+  { shadowSize: 2048, cloudSteps: 52, cloudScale: 1, airSteps: 9, mirror: 14, around: 10, type: FloatType },
+  { shadowSize: 4096, cloudSteps: 100, cloudScale: 1, airSteps: 9, mirror: 24, around: 20, type: FloatType },   // for rendering video
 ];
 const CASCADES = [1, 6, 36];    // relative sizes
+const TURNS = [0, 1, 0, 2];     // which to draw in each frame, when being thrifty
 const BLOOM_LEVELS = 7;
 const SITE_DIRECTIONS = SITES.map((s) => latLonToDirection(s.lat, s.lon));
 const SKY_SIZE = [256, 256];
+const AURORA = { pole: new THREE.Vector3(0.0531, 0.9863, 0.1562), top: 285, edge: Math.asin(0.82) }; // as in the shader
 
 /**
  * One frame:
@@ -52,23 +54,26 @@ export function createPipeline(renderer, maps, level = 2) {
   };
 
   // --- shadow maps: three cascades sharing one texture ---
-  let { shadowSize, cloudSteps, cloudScale } = LEVELS[level];
+  let { shadowSize, cloudSteps, cloudScale, airSteps, type } = LEVELS[level];
+  let thrifty = level < 2;             // spread work over frames where it won't show
   const shadowTexture = new THREE.DepthTexture(shadowSize * 2, shadowSize * 2, THREE.UnsignedIntType);
   shadowTexture.compareFunction = THREE.LessEqualCompare;
   shadowTexture.minFilter = shadowTexture.magFilter = LinearFilter;
-  const shadowTarget = new THREE.WebGLRenderTarget(shadowSize * 2, shadowSize * 2, { depthTexture: shadowTexture });
+  const shadowTarget = new THREE.WebGLRenderTarget(shadowSize * 2, shadowSize * 2, { depthTexture: shadowTexture, format: THREE.RedFormat });
   shadowTarget.scissorTest = true;
   const shadows = CASCADES.map((scale, i) => ({
     scale,
     corner: [i & 1, i >> 1],
     camera: new THREE.OrthographicCamera(),
     matrix: new THREE.Matrix4(),
+    drawn: false,
   }));
   // Allocate now: the composite binds it even before the first use
   function clearShadows() {
     shadowTarget.scissor.set(0, 0, shadowSize * 2, shadowSize * 2);
     renderer.setRenderTarget(shadowTarget);
     renderer.clear();
+    for (const shadow of shadows) shadow.drawn = false;
   }
   clearShadows();
 
@@ -78,7 +83,7 @@ export function createPipeline(renderer, maps, level = 2) {
   const sea = createSea(gpu, shared, level);
   const lighthouses = createLighthouses(shared);
   const traffic = createTraffic(shared);
-  const canAdd = renderer.extensions.has('EXT_float_blend'); // lights are added to a float texture
+  const canAdd = () => type === HalfFloatType || renderer.extensions.has('EXT_float_blend'); // lights are added to a texture
   const waters = new THREE.Scene();
   waters.matrixWorldAutoUpdate = false;
   waters.add(sea.group);
@@ -86,7 +91,7 @@ export function createPipeline(renderer, maps, level = 2) {
   const everywhere = {
     ...shared,
     uMercator: u(maps.mercator ?? maps.marble), uMarble: u(maps.marble), uNightMap: u(maps.night),
-    uHasMercator: u(maps.mercator ? 1 : 0),
+    uHasMercator: u(maps.mercator ? 1 : 0), uAirSteps: u(airSteps),
   };
   const sky = target(...SKY_SIZE, {
     generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
@@ -97,7 +102,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uGAlbedo: u(null), uGNormal: u(null), uGDist: u(null), uSea: u(null), uSky: u(sky.texture),
     uCloudLight: u(null), uCloudDepth: u(null),
     uShadowMap: u(shadowTexture), uShadowMat: u(shadows.map((s) => s.matrix)),
-    uShadowOn: u(0), uShadowBias: u(new THREE.Vector3()), uMirror: u(LEVELS[level].mirror), uAround: u(LEVELS[level].around),
+    uShadowOn: u(0), uShadowBias: u(new THREE.Vector3()), uMirror: u(LEVELS[level].mirror), uAround: u(LEVELS[level].around), uAurora: u(1),
   });
   const past = {
     uPrevRigid: u(new THREE.Matrix4()), uPrevConvex: u(new THREE.Matrix4()), uPrevCamRot: u(new THREE.Matrix3()),
@@ -125,6 +130,7 @@ export function createPipeline(renderer, maps, level = 2) {
 
   const exposures = [0, 1].map(() => target(1, 1, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter }));
   let buffers = null;
+  let last = null;                     // the last frame, if it was drawn at another size
   let width = 0;
   let height = 0;
 
@@ -132,7 +138,14 @@ export function createPipeline(renderer, maps, level = 2) {
     if (w === width && h === height) return;
     width = w;
     height = h;
-    buffers?.all.forEach((b) => b.dispose());
+    allocate();
+  }
+  function allocate() {
+    const [w, h] = [width, height];
+    if (buffers) {
+      last ??= { sky: buffers.skies[1 + (frameIndex + 1) % 2], picture: buffers.history[(frameIndex + 1) % 2] };
+      for (const b of buffers.all) if (b !== last.sky && b !== last.picture) b.dispose();
+    }
     const gbuffer = target(w, h, {
       count: 3, depthBuffer: true, minFilter: NearestFilter, magFilter: NearestFilter,
     });
@@ -146,10 +159,8 @@ export function createPipeline(renderer, maps, level = 2) {
       t.textures[1].minFilter = t.textures[1].magFilter = NearestFilter;
       return t;
     });
-    const seas = target(w, h, {
-      type: FloatType, depthBuffer: true, minFilter: NearestFilter, magFilter: NearestFilter,
-    });
-    const lit = target(w, h, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter });
+    const seas = target(w, h, { type, depthBuffer: true, minFilter: NearestFilter, magFilter: NearestFilter });
+    const lit = target(w, h, { type, minFilter: NearestFilter, magFilter: NearestFilter });
     const history = [target(w, h), target(w, h)];
     const downs = [];
     const ups = [];
@@ -161,7 +172,6 @@ export function createPipeline(renderer, maps, level = 2) {
     buffers = { gbuffer, skies, seas, lit, history, downs, ups, all: [gbuffer, ...skies, seas, lit, ...history, ...downs, ...ups] };
     shared.uResolution.value.set(w, h);
     clouds.uniforms.uResolution.value.set(cw, ch);
-    past.uReset.value = 1;
   }
 
   // --- per-frame state ---
@@ -182,18 +192,21 @@ export function createPipeline(renderer, maps, level = 2) {
     return r;
   }
 
-  /** Swap materials, and shapes where there are simpler ones: 0 to look at, 1 and 2 for near and far shadows */
-  function wear(outfit, shape = 0) {
+  /** Swap materials */
+  function wear(outfit) {
     things.traverse((mesh) => {
       const material = mesh.userData[outfit];
       if (material !== undefined) mesh.material = material ?? hidden;
-      if (mesh.userData.shapes) mesh.geometry = mesh.userData.shapes[shape];
     });
   }
-  /** Of the things that know how big they are, show those that pass a test */
-  function sift(test) {
-    for (const { group } of parts) {
-      for (const mesh of group.children) if (mesh.userData.sphere) mesh.visible = mesh.userData.on && test(mesh.userData.sphere, mesh.userData.seen);
+  /**
+   * Of the things that know how big they are, show those that pass a test.
+   * Passes: 0 and 1 to look at, far and near; 2 and 3 for near and far shadows
+   */
+  function sift(test, pass) {
+    for (const part of parts) {
+      if (part.sift) { part.sift(test, pass); continue; }
+      for (const mesh of part.group.children) if (mesh.userData.sphere) mesh.visible = mesh.userData.on && test(mesh.userData.sphere, mesh.userData.seen);
     }
   }
 
@@ -210,13 +223,20 @@ export function createPipeline(renderer, maps, level = 2) {
     }
     const on = view.altitude < 160 && sunLocal.y > -0.05;
     composite.uniforms.uShadowOn.value = on ? 1 : 0;
+    if (!on || frame.still || frame.offline) for (const shadow of shadows) shadow.drawn = false;
     if (!on) return;
     const nearest = 0.22 + 1.1 * frame.clearance + view.altitude * 0.1;
     const texel = (nearest * 2) / shadowSize;
     composite.uniforms.uShadowBias.value.fromArray(CASCADES).multiplyScalar(texel * 2.2);
     land.overrideMaterial = terrain.shadowMaterial;
     const flat = new THREE.Vector3(forward.x, 0, forward.z);
-    for (const { scale, corner, camera: eye, matrix } of shadows) {
+    for (const [i, shadow] of shadows.entries()) {
+      const { scale, corner, camera: eye, matrix } = shadow;
+      if (thrifty && shadow.drawn && i !== TURNS[frameIndex % TURNS.length]) {
+        matrix.multiply(past.uPrevRigid.value); // the ground has moved under us since
+        continue;
+      }
+      shadow.drawn = true;
       const radius = nearest * scale;
       const center = flat.clone().multiplyScalar(radius * 0.72);
       center.y = 0.5 * center.lengthSq() * view.k + frame.groundHeight; // follow the bend of the ground
@@ -247,13 +267,13 @@ export function createPipeline(renderer, maps, level = 2) {
       renderer.clear();
       renderer.render(land, eye);
       if (scale < 30) {
-        wear('shadow', scale > 1 ? 2 : 1);
+        wear('shadow');
         sift((s) => {
           if (s.radius > 1) return true;
           const d = away.subVectors(s.center, center);
           const along = d.dot(sunLocal);
           return Math.sqrt(Math.max(0, d.lengthSq() - along * along)) < radius * 1.45 + s.radius;
-        });
+        }, scale > 1 ? 3 : 2);
         renderer.render(things, eye);
       }
     }
@@ -269,14 +289,14 @@ export function createPipeline(renderer, maps, level = 2) {
     if (split < 300) {
       range(split * 0.99, far);
       terrain.only((tile) => tile.near + tile.radius * 2 > split);
-      sift((s, seen) => seen && s.center.distanceTo(position) + s.radius > split * 0.99);
+      sift((s, seen) => seen && s.center.distanceTo(position) + s.radius > split * 0.99, 0);
       renderer.render(land, camera);
       renderer.render(things, camera);
       renderer.clearDepth();
       range(near, split);
       terrain.only((tile) => tile.near < split);
     }
-    sift((s, seen) => seen && (split >= 300 || s.center.distanceTo(position) - s.radius < split));
+    sift((s, seen) => seen && (split >= 300 || s.center.distanceTo(position) - s.radius < split), 1);
     renderer.render(land, camera);
     renderer.render(things, camera);
     range(near, far);
@@ -352,7 +372,7 @@ export function createPipeline(renderer, maps, level = 2) {
     view.quaternion(quat);
     camera.position.set(0, view.altitude, 0);
     camera.quaternion.copy(quat);
-    camera.fov = view.fov;
+    camera.fov = view.opening(aspect);
     camera.aspect = aspect;
     const clearance = Math.max(view.altitude - groundHeight, 0.0015);
     camera.near = Math.min(clearance * 0.2, 100);
@@ -361,7 +381,7 @@ export function createPipeline(renderer, maps, level = 2) {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const frame = {
-      view, k, frustum, camera, time, dt, offline, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
+      view, k, frustum, camera, time, dt, offline, thrifty, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
       matrix: earthToLocal, still: cut || !previous,
       sunLocal: view.sun.clone().applyMatrix4(m4.copy(rotation).transpose()),
       forward: new THREE.Vector3(0, 0, -1).applyQuaternion(quat),
@@ -371,7 +391,8 @@ export function createPipeline(renderer, maps, level = 2) {
     sea.locate(frame);
     shared.uFrame.value.setFromMatrix4(rotation);
     shared.uTime.value = time % 3600;
-    shared.uPixel.value = (2 * Math.tan(THREE.MathUtils.degToRad(view.fov / 2))) / height; // its angle
+    const tan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    shared.uPixel.value = (2 * tan) / height; // its angle
     terrain.prepare(frame);
     for (const part of parts) part.prepare(frame);
 
@@ -388,10 +409,11 @@ export function createPipeline(renderer, maps, level = 2) {
     shared.uSun.value.copy(view.sun);
     shared.uTime.value = time % 3600;
     shared.uCamRot.value.setFromMatrix4(m4.makeRotationFromQuaternion(quat));
-    const tan = Math.tan(THREE.MathUtils.degToRad(view.fov / 2));
     shared.uTan.value.set(tan * aspect, tan);
     shared.uJitter.value.set(jx, jy);
     shared.uFrameIndex.value = frameIndex;
+    compare(view, cut);
+
     // Geometry
     renderer.setClearColor(0x000000, 0);
     renderer.setRenderTarget(buffers.gbuffer);
@@ -412,8 +434,7 @@ export function createPipeline(renderer, maps, level = 2) {
     clouds.uniforms.uGDist.value = dist;
     const [marched, ...settled] = buffers.skies;
     draw(clouds, marched);
-    compare(view, cut);
-    const [skyBefore, skyNow] = [settled[frameIndex & 1], settled[1 - (frameIndex & 1)]];
+    const [skyBefore, skyNow] = [last?.sky ?? settled[frameIndex & 1], settled[1 - (frameIndex & 1)]];
     [settle.uniforms.uLight.value, settle.uniforms.uDepth.value] = marched.textures;
     [settle.uniforms.uLightBefore.value, settle.uniforms.uDepthBefore.value] = skyBefore.textures;
     draw(settle, skyNow);
@@ -434,19 +455,27 @@ export function createPipeline(renderer, maps, level = 2) {
     cu.uGDist.value = dist;
     cu.uSea.value = buffers.seas.texture;
     [cu.uCloudLight.value, cu.uCloudDepth.value] = skyNow.textures;
+    // On a round world the aurora is mostly below the horizon
+    const round = Math.max(-k, 1e-9);
+    const sees = (Math.acos(1 / (1 + view.altitude * round)) + Math.acos(1 / (1 + AURORA.top * round))) / round;
+    const off = EARTH_RADIUS * (AURORA.edge - Math.asin(Math.min(1, Math.abs(view.dir.dot(AURORA.pole)))));
+    cu.uAurora.value = off < sees ? 1 : 0;
     draw(composite, buffers.lit);
-    if (canAdd) {
+    if (canAdd()) {
       traffic.uniforms.uGDist.value = dist;
       traffic.uniforms.uCloudLight.value = skyNow.textures[0];
       renderer.render(traffic.lights, camera);
     }
 
     const tu = taa.uniforms;
-    const [read, write] = [buffers.history[frameIndex & 1], buffers.history[1 - (frameIndex & 1)]];
+    const [read, write] = [last?.picture ?? buffers.history[frameIndex & 1], buffers.history[1 - (frameIndex & 1)]];
     tu.uCurrent.value = buffers.lit.texture;
     tu.uHistory.value = read.texture;
     tu.uFresh.value = blend ? 0.3 : 0;
     draw(taa, write);
+    last?.sky.dispose();
+    last?.picture.dispose();
+    last = null;
     adapt ||= past.uReset.value === 1;
     past.uReset.value = 0;
     previous = {
@@ -521,15 +550,27 @@ export function createPipeline(renderer, maps, level = 2) {
       parts = [lighthouses, traffic, ...others];
       terrain.home = land;
       for (const part of parts) things.add(part.group);
+      // Compile everything now, or the film would falter where each thing first
+      // appears. For a texture, any texture: shaders for the screen are different
+      renderer.setRenderTarget(shadowTarget);
+      for (const outfit of ['look', 'shadow']) { wear(outfit); renderer.compile(things, camera); }
+      renderer.compile(waters, camera);
+      renderer.compile(new THREE.Mesh(undefined, terrain.shadowMaterial), camera);
+      sea.rehearse();
+      // Three asks a few things about each before its first use, and has to wait for the answers
+      for (const program of renderer.info.programs) program.getUniforms();
+      things.traverse(({ geometry }) => geometry?.computeBoundingSphere()); // it wants these for sorting
     },
     set level(value) {
       const next = LEVELS[value];
+      thrifty = value < 2;
       clouds.uniforms.uSteps.value = next.cloudSteps;
+      everywhere.uAirSteps.value = next.airSteps;
       composite.uniforms.uMirror.value = next.mirror;
       composite.uniforms.uAround.value = next.around;
       if (next.cloudScale !== cloudScale) {
-        ({ cloudScale } = next);
-        resize(width, height);
+        ({ cloudScale, type } = next);
+        allocate();
       }
       if (next.shadowSize === shadowSize) return;
       ({ shadowSize } = next);

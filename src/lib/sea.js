@@ -3,7 +3,7 @@ import {
   PATCHES, WAVE_N, spectrumFragment, fftFragment, gatherFragment, seaVertex, seaFragment,
 } from '../shaders/sea.js';
 
-const { FloatType, NearestFilter, RepeatWrapping, LinearMipmapLinearFilter } = THREE;
+const { FloatType, HalfFloatType, NearestFilter, RepeatWrapping, LinearMipmapLinearFilter } = THREE;
 const WEDGES = 24;    // drawn or skipped as a whole
 
 /** Seeded randomness, so the sea is the same every time */
@@ -94,7 +94,7 @@ export function createSea(gpu, shared, level) {
 
   // ---- transform ----
   const plane = () => gpu.target(WAVE_N * PATCHES.length, WAVE_N, {
-    count: 2, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
+    count: 2, type: level < 2 ? HalfFloatType : FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
   });
   let [read, write] = [plane(), plane()];
   const spectrum = pass(spectrumFragment, {
@@ -155,6 +155,7 @@ export function createSea(gpu, shared, level) {
     const part = new THREE.BufferGeometry();
     part.setAttribute('position', geometry.attributes.position);
     part.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
+    part.boundingSphere = new THREE.Sphere(); // unused, and three would go over all the points for it
     const mesh = new THREE.Mesh(part, material);
     mesh.frustumCulled = false;
     mesh.matrixAutoUpdate = false;
@@ -162,7 +163,34 @@ export function createSea(gpu, shared, level) {
     group.add(mesh);
   }
 
+  // A new surface takes a dozen steps
   let last = null;
+  const steps = [
+    () => draw(spectrum, read),
+    ...[1, 0].flatMap((across) => [1, 4, 16, 64].map((stride) => () => {
+      step.uniforms.uA.value = read.textures[0];
+      step.uniforms.uB.value = read.textures[1];
+      step.uniforms.uStride.value = stride;
+      step.uniforms.uAcross.value = across;
+      draw(step, write);
+      [read, write] = [write, read];
+    })),
+    ...PATCHES.map((_, i) => () => {
+      gather.uniforms.uA.value = read.textures[0];
+      gather.uniforms.uB.value = read.textures[1];
+      gather.uniforms.uBefore.value = surfaces[latest].textures[1];
+      gather.uniforms.uPatch.value = i;
+      const next = surfaces[1 - latest];
+      for (const texture of next.textures) texture.generateMipmaps = i === PATCHES.length - 1; // once it's all there
+      draw(gather, next, i);
+    }),
+  ];
+  let done = 0;
+  function show(which) {
+    latest = which;
+    [shared.uWaveShape.value, shared.uWaveSlope.value] = surfaces[which].textures;
+  }
+
   return {
     group,
 
@@ -183,9 +211,9 @@ export function createSea(gpu, shared, level) {
       shared.uSeaOn.value = near ? 1 : 0;
       group.visible = near;
       if (altitude < 60) {
-        const dt = last === null ? 1 : Math.min(Math.abs(time - last), 1);
-        if (dt > 0 || last === null) this.simulate(time, dt);
-        last = time;
+        // From higher up, waves are too small to be seen moving: take a few frames
+        const share = !frame.thrifty || frame.offline || altitude < 0.03 ? 1 : altitude < 0.5 ? 2 : 4;
+        this.simulate(time, Math.ceil(steps.length / share));
       }
       if (!near) return;
 
@@ -205,32 +233,26 @@ export function createSea(gpu, shared, level) {
       }
     },
 
-    simulate(time, dt) {
-      spectrum.uniforms.uTime.value = time % 3600;
-      draw(spectrum, read);
-      for (const across of [1, 0]) {
-        for (const stride of [1, 4, 16, 64]) {
-          step.uniforms.uA.value = read.textures[0];
-          step.uniforms.uB.value = read.textures[1];
-          step.uniforms.uStride.value = stride;
-          step.uniforms.uAcross.value = across;
-          draw(step, write);
-          [read, write] = [write, read];
+    simulate(time, count) {
+      for (let i = 0; i < count; i++) {
+        if (done === 0) {
+          if (time === last) return;
+          spectrum.uniforms.uTime.value = time % 3600;
+          gather.uniforms.uDecay.value = Math.exp(-(last === null ? 1 : Math.min(Math.abs(time - last), 1)) / 2.6);
+          last = time;
         }
+        steps[done]();
+        done = (done + 1) % steps.length;
+        if (done > 0) continue;
+        show(1 - latest);
       }
-      const before = surfaces[latest];
-      latest = 1 - latest;
-      const now = surfaces[latest];
-      gather.uniforms.uA.value = read.textures[0];
-      gather.uniforms.uB.value = read.textures[1];
-      gather.uniforms.uBefore.value = before.textures[1];
-      gather.uniforms.uDecay.value = Math.exp(-dt / 2.6);
-      PATCHES.forEach((_, i) => {
-        gather.uniforms.uPatch.value = i;
-        draw(gather, now, i);
-      });
-      shared.uWaveShape.value = now.textures[0];
-      shared.uWaveSlope.value = now.textures[1];
+    },
+
+    /** Go through the motions once, to have the shaders ready, and leave the sea as it was */
+    rehearse() {
+      this.simulate(0, Infinity);
+      show(1 - latest);
+      last = null;
     },
   };
 }

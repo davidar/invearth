@@ -14,6 +14,7 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 - **Weather** - Clouds you can fly through, whole weather systems overhead, lightning, aurora
 - **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it
 - **Life** - Bushes and grass wherever the photographs show them, birds, ships with their wakes, aircraft with their trails
+- **Names** - Where you are, what's ahead of you, and what is hanging over your head
 - **A score** - Written for the film and synthesised from scratch. Its three notes never resolve, until the far lighthouse gives the fourth
 
 ## Controls
@@ -27,10 +28,11 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 | **[ ]** | Bend it by hand |
 | **1-9** | Places |
 | **T** / **N** | Run time / put the sun where it is now |
-| **F** | Play the film (**Space** pauses, **Esc** leaves) |
+| **F** | Play the film, or go back to where you left it. Again to start over |
+| **Space** or click | Pause the film. Drag or **Esc** to leave it and look around |
 | **L** | Copy a link to exactly what you see |
 | **P** / **V** | Photo / record the film |
-| **M** / **H** | Mute / hide the interface |
+| **M** / **H** | Mute / hide the interface, until you click |
 
 It needs WebGL2. Detail and resolution adjust themselves to your graphics; `?level=0` to `2` and `?scale=1` pin them.
 

@@ -64,10 +64,10 @@ export function createScore() {
       context.resume();
     },
 
-    play() {
+    play(from = 0) {
       this.wake();
       if (!ready) return;
-      film.currentTime = 0;
+      film.currentTime = from;
       fade(filmLevel.gain, 1, 0.05);
       playing = true;
       film.play().catch(() => { playing = false; });

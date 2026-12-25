@@ -17,7 +17,8 @@ const WATER_ZOOM = [8, 16];  // where rivers and lakes are taken from the map
 const SPLIT = 1.25;          // split a tile when nearer than this many of its widths
 const SITE_SPLIT = 2.4;      // the same where the ground is sculpted: cliffs need a finer mesh
 const MAX_REQUESTS = 16;
-const UPLOADS_PER_FRAME = 3;
+const UPLOAD_TIME = 4;       // ms a frame
+const PACE = 3;              // frames from one choice of tiles to the next
 const SEGMENTS = 64;
 const ROW = SEGMENTS + 1;
 export const NOISE_PERIOD = 8; // km; matches the shaders
@@ -40,7 +41,7 @@ export function lift(height, exaggerated) {
  * children melt out of their parent with distance, so detail sharpens in place
  * and there are never holes, overlaps or pops.
  */
-export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp = true, ground }) {
+export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 600, sharp = true, ground }) {
   const group = new THREE.Group();
   group.name = 'terrain';
   group.matrixAutoUpdate = false;
@@ -68,6 +69,7 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
   let lastEyes = [];
   let dirty = true;
   let split = SPLIT * detail;
+  let goal = split;    // where it's heading
   let version = 0;
   let rivers = false;
   let lampsCame = -1;
@@ -98,6 +100,7 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
       };
       tiles.set(key, tile);
     }
+    tile.parent = parent; // the one it knew may have been dropped, and loaded anew
     return tile;
   }
 
@@ -302,9 +305,9 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
     shared,
     shadowMaterial,
     get drawn() { return drawn; },
-    get isSettled() { return !queue.length && !dark.length && !jobs.size && !arrived.length && clock > lampsCame + 0.8; },
+    get isSettled() { return !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && clock > lampsCame + 0.8; },
     get stats() { return { tiles: tiles.size, drawn: drawn.length, loading: jobs.size, queued: queue.length }; },
-    set detail(value) { split = SPLIT * value; dirty = true; },
+    set detail(value) { goal = SPLIT * value; if (!drawn.length) split = goal; },
     set cache(value) { cache = value; },
     /** Ask the map where rivers and lakes are: worth it to wander, needless for the film */
     set rivers(value) { rivers = value; },
@@ -313,23 +316,34 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
      * Stream around some eyes: { dir, altitude, k, matrix, frustum }. The
      * first is the camera; the rest are where it's going.
      */
-    update(eyes, dt, budget = UPLOADS_PER_FRAME, sun = null) {
+    update(eyes, dt, budget = UPLOAD_TIME, sun = null) {
       clock += dt;
-      for (const { tile, result } of arrived.splice(0, budget)) {
+      const start = performance.now();
+      while (arrived.length && performance.now() - start < budget) {
+        const { tile, result } = arrived.shift();
         if (result.streets) {
           tile.lamps = result.lights ? lampTexture(result) : lightless;
           tile.lampsAt = lampsCame = clock;
           continue;
         }
-        Object.assign(tile, { wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, state: 'ready' });
+        Object.assign(tile, {
+          wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, plots: result.plots, state: 'ready',
+        });
         tile.photo = result.satellite ? photoTexture(result.satellite, anisotropy) : null;
         tile.mesh = buildMesh(tile, result, shared);
+        // Left to three, all four of a family would go up in the frame that first shows them
+        for (const texture of [tile.photo, tile.mesh.material.uniforms.uSlope.value]) if (texture) renderer.initTexture(texture);
         group.add(tile.mesh);
         dirty = true;
       }
 
       // Reselect when something arrived, when we've moved, or now and then
       frame++;
+      if (split !== goal) {
+        split += THREE.MathUtils.clamp(goal - split, -dt * 0.15, dt * 0.15);
+        dirty = true;
+      }
+      if (budget === UPLOAD_TIME && frame % PACE) return;
       const moved = eyes.length !== lastEyes.length || eyes.some((eye, i) =>
         eye.dir.distanceTo(lastEyes[i].dir) * R + Math.abs(eye.altitude - lastEyes[i].altitude)
           > Math.max(0.003, eye.altitude * 0.02));
@@ -424,6 +438,29 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
       for (const tile of others) tile.mesh.visible = true;
       for (const [mesh, visible, material] of shown) { mesh.visible = visible; mesh.material = material; }
       home.add(group);
+    },
+
+    /**
+     * Go over the squares of nearby ground where plants could grow: 1 for
+     * bushes, 2 for grass; how far east and south of the camera; half the size
+     */
+    eachPlot(reach, visit) {
+      for (const tile of drawn) {
+        if (tile.near > reach * 1.5) continue;
+        let from = tile;
+        while (!from.photo) from = from.parent;
+        const across = from.plots ? Math.sqrt(from.plots.length) : 1;
+        const n = across / 2 ** (tile.z - from.z); // of its squares, along our side
+        const [i0, j0] = [(tile.x * n) % across, (tile.y * n) % across];
+        const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
+        const half = tile.size / n / 2;
+        for (let j = 0; j < n; j++) {
+          for (let i = 0; i < n; i++) {
+            const what = from.plots ? from.plots[Math.floor(j0 + j) * across + Math.floor(i0 + i)] : 3;
+            if (what) visit(what, x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half);
+          }
+        }
+      }
     },
 
     /** Is there water within some km? */
@@ -597,6 +634,7 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
   geometry.setAttribute('aHeight', new THREE.BufferAttribute(heights, 2));
   geometry.setAttribute('uv', gridUv);
   geometry.setIndex(gridIndex);
+  geometry.boundingSphere = new THREE.Sphere(); // or three measures one for sorting, which is already done
 
   const slopes = new THREE.DataTexture(slope, n, n, THREE.RGBAFormat, slope instanceof Uint16Array ? THREE.HalfFloatType : THREE.UnsignedByteType);
   slopes.magFilter = THREE.LinearFilter;

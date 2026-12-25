@@ -178,6 +178,8 @@ export const skyChunk = /* glsl */ `
     return exp(-depth * airmass) * dayAmount(mu);
   }
 
+  // km across a pixel of the cloud map, which is smaller on phones
+  float cloudMapPixel() { return 40140.8 / float(textureSize(uCloudMap, 0).x); }
   vec2 cloudUv(vec3 dir) {
     vec2 uv = equirectUv(dir);
     return vec2(uv.x + uCloudDrift, uv.y);
@@ -195,7 +197,7 @@ export const skyChunk = /* glsl */ `
     float r2 = dot(q, q);
     if (strike <= 0.0 || r2 > 9000.0) return 0.0;
     // Only great storms have it: a bright heart, and a glow around it
-    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(normalize(c)), 3.0).r);
+    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(normalize(c)), log2(39.2 / cloudMapPixel())).r);
     return storm * max(flicker, 0.0) * (exp(-r2 / 160.0) + 0.16 * exp(-r2 / 1500.0));
   }
 `;

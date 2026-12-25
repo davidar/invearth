@@ -1,5 +1,5 @@
 import { worldChunk, skyChunk, toneChunk } from './world.js';
-import { viewChunk, cloudDensityChunk } from './passes.js';
+import { viewChunk, cloudDensityChunk, neverChunk } from './passes.js';
 import { wavesChunk } from './sea.js';
 
 /**
@@ -16,6 +16,7 @@ export const compositeFragment = /* glsl */ `
   ${cloudDensityChunk}
   ${wavesChunk}
   ${toneChunk}
+  ${neverChunk}
   uniform sampler2D uMercator;
   uniform sampler2D uMarble;
   uniform sampler2D uNightMap;
@@ -45,7 +46,9 @@ export const compositeFragment = /* glsl */ `
   uniform vec2 uShipSize[5];          // length km, speed km/s
   uniform vec4 uTrail[3];             // vapour trails: great circles, and how far along the aircraft is
   uniform vec4 uTrailFrom[3];         // where each began, and how strong it is
+  uniform float uAurora;              // whether it could be above the horizon
 #endif
+  uniform int uAirSteps;
   out vec4 outColor;                  // rgb light, a distance for reprojection
 
   // ---- maps ----
@@ -131,7 +134,7 @@ export const compositeFragment = /* glsl */ `
   }
 
   vec4 flatClouds(vec3 d, float px, float far) {
-    float lod = log2(max(px / 4.9, 0.001));
+    float lod = log2(max(px / cloudMapPixel(), 0.001));
     float c = weather(d, px, lod);
     if (c <= 0.0) return vec4(0.0);
     float mu = dot(d, uSun), day = dayAmount(mu), light = max(mu, 0.0);
@@ -794,7 +797,6 @@ export const compositeFragment = /* glsl */ `
     vec3 cLight = vec3(0.0), cTrans = vec3(1.0);
     bool marked = mark <= t0;
     if (len > 0.0) {
-      const int STEPS = 9;
       vec3 ro = vec3(0.0, uAlt, 0.0);
       float j = 0.25 + 0.5 * dither();
       Place g0 = locate(ro + rd * (warp < 0.0 ? t1 : t0));
@@ -804,8 +806,8 @@ export const compositeFragment = /* glsl */ `
       float phaseM = 0.1193662 * (1.0 - gm * gm) * (1.0 + c * c)
                    / ((2.0 + gm * gm) * pow(1.0 + gm * gm - 2.0 * gm * c, 1.5));
       float prev = 0.0;
-      for (int i = 1; i <= STEPS; i++) {
-        float u = float(i) / float(STEPS);
+      for (int i = 1; i <= uAirSteps; i++) {
+        float u = float(i) / float(uAirSteps);
         float w = warp > 0.0 ? u * u : (warp < 0.0 ? 1.0 - (1.0 - u) * (1.0 - u) : u);
         float ds = (w - prev) * len;
         float t = t0 + mix(prev, w, j) * len;
@@ -977,7 +979,7 @@ export const compositeFragment = /* glsl */ `
       cloud += texture(uCloudLight, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) * cpx * 1.2) * 0.0625;
     }
     float cloudDist = texture(uCloudDepth, vUv).r;
-    vec3 lights = aurora(rd, tEnd);
+    vec3 lights = uAurora > 0.5 ? aurora(rd, tEnd) : vec3(0.0);
 #endif
 
 #ifndef PANORAMA
@@ -1015,8 +1017,7 @@ export const compositeFragment = /* glsl */ `
 #ifndef PANORAMA
     color += beamGlow(ro, rd, tEnd, pixel) + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
 #endif
-    float back = cloud.a < 0.5 ? cloudDist : tEnd;
-    back = min(back, FAR);
+    float back = min(cloud.a < 0.5 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA
     // Birds are gone before the temporal filter could learn their shape: a
     // negative distance tells it not to try

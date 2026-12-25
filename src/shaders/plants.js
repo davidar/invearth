@@ -38,7 +38,8 @@ export const mapFragment = /* glsl */ `
 `;
 
 // How likely things are to grow somewhere: with the photograph's colour, the
-// slant of the ground, and for grass a patchy noise
+// slant of the ground, and for grass a patchy noise. lib/tile-worker.js uses
+// the same limits to find bare ground
 const growthChunk = /* glsl */ `
   float lightOf(vec3 c) { return dot(c, vec3(0.25, 0.6, 0.15)); }
   float greenOf(vec3 c) { return (c.g - 0.5 * (c.r + c.b)) / (c.g + 0.004); }
@@ -48,31 +49,6 @@ const growthChunk = /* glsl */ `
   }
   float grassChance(vec3 c, float slant, float rank) {
     return smoothstep(-0.03, 0.05, greenOf(c)) * (1.0 - smoothstep(0.10, 0.19, lightOf(c))) * (1.0 - smoothstep(0.5, 1.0, slant)) * smoothstep(0.22, 0.52, rank);
-  }
-`;
-
-/** Is there anything on each square of the map? For skipping the bare ones. */
-export const growthFragment = /* glsl */ `
-  uniform sampler2D uGroundMap;
-  uniform sampler2D uColorMap;
-  uniform float uFine;
-  in vec2 vUv;
-  out vec4 outColor;
-  ${growthChunk}
-  void main() {
-    ivec2 size = textureSize(uGroundMap, 0), square = size / PATCHES, corner = ivec2(gl_FragCoord.xy) * square;
-    vec2 most = vec2(0.0);
-    for (int j = 0; j < square.y; j++) {
-      for (int i = 0; i < square.x; i++) {
-        ivec2 p = corner + ivec2(i, j);
-        vec4 ground = texelFetch(uGroundMap, p, 0);
-        if (!isLand(ground)) continue;
-        vec3 c = textureLod(uColorMap, (vec2(p) + 0.5) / vec2(size), uFine > 0.5 ? 2.0 : 0.5).rgb;
-        c *= c;
-        most = max(most, vec2(bushChance(c, ground.g), grassChance(c, ground.g, 1.0)));
-      }
-    }
-    outColor = vec4(step(0.004, most), 0.0, 1.0);
   }
 `;
 
@@ -87,15 +63,14 @@ const plantChunk = /* glsl */ `
   uniform vec4 uMapView0;         // middle of the map to the camera, half its width, whether it's there
   uniform vec4 uMapView1;
   uniform float uTime;
-  uniform vec2 uBlock;            // corner of this block of plants, from the camera in ground axes; km
-  uniform ivec2 uBlockId;
   uniform float uCell;            // spacing, km
   uniform vec4 uReachIn;          // fade in and out with distance; km
   uniform vec3 uClear;            // a yard, where nothing grows
   uniform float uHeath;           // 1 for the grey scrub of Cape Otway, 0 where the photograph knows better
   uniform vec3 uHigh;             // seen from high up: how many are gone, how plain they are, how much grass is gone
+  uniform float uScale;           // of distances: less at lower levels of detail
   uniform highp sampler3D uNoise;
-  in vec2 aCell;
+  in vec4 aBlock;                 // corner of a block of plants, from the camera in ground axes, km; and its number
   ${growthChunk}
   ${toneChunk}
 
@@ -108,8 +83,8 @@ const plantChunk = /* glsl */ `
 
   // Where a plant stands and what it's like. Returns false if nothing grows.
   bool grow(out vec3 foot, out vec3 size, out vec3 color, out float seed) {
-    ivec2 id = uBlockId + ivec2(aCell);
-    vec2 at = uBlock + (aCell + 0.5 + 0.9 * (vec2(hash(id, 1), hash(id, 2)) - 0.5)) * uCell;
+    ivec2 cell = ivec2(gl_InstanceID % BLOCK, gl_InstanceID / BLOCK % BLOCK), id = ivec2(aBlock.zw) + cell;
+    vec2 at = aBlock.xy + (vec2(cell) + 0.5 + 0.9 * (vec2(hash(id, 1), hash(id, 2)) - 0.5)) * uCell;
     seed = hash(id, 3);
     float away = length(at);
     float keep = smoothstep(uReachIn.x, uReachIn.y, away) * (1.0 - smoothstep(uReachIn.z, uReachIn.w, away));
@@ -144,7 +119,7 @@ const plantChunk = /* glsl */ `
     return true;
 #endif
     if (hash(id, 4) > bushChance(c, ground.g)) return false;
-    float patch_ = 0.5 + 0.5 * sin(at.x * 21.0 + float(uBlockId.x) * uCell * 21.0) * sin(at.y * 17.0 + float(uBlockId.y) * uCell * 17.0);
+    float patch_ = 0.5 + 0.5 * sin(at.x * 21.0 + aBlock.z * uCell * 21.0) * sin(at.y * 17.0 + aBlock.w * uCell * 17.0);
     float big = hash(id, 5);
     big = 0.55 + 0.75 * big * big;
     float wide = uCell * 1000.0 * big * 1.05;
@@ -159,7 +134,7 @@ const plantChunk = /* glsl */ `
     leaf *= mix(1.7, 0.085 / max(lightOf(leaf), 0.02), 0.5) * mix(vec3(1.22, 1.04, 0.82), vec3(0.80, 0.94, 0.98), hash(id, 7));
     color = mix(leaf * (0.62 + 0.66 * hash(id, 9)), color, uHeath);
     // Further off, melt into the photograph
-    color = mix(color, natural(c) * 1.55, max(smoothstep(0.25, 1.0, away) * 0.92, uHigh.y));
+    color = mix(color, natural(c) * 1.55, max(smoothstep(0.25, 1.0, away / uScale) * 0.92, uHigh.y));
     return true;
   }
 
