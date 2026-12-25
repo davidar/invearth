@@ -229,6 +229,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
   }
   // Deeper tiles are cut from this, and sculpt it afresh
   const base = site && !patch ? grid.slice() : grid;
+  const ours = site ? new Uint8Array(n * n) : null; // where our outlines know better than the map
   if (site) {
     for (let j = 0; j < n; j++) {
       const lat = latAt(y + (j + 0.5) / n);
@@ -236,7 +237,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
         const [ex, ey] = toSite(site, lat, lonAt(x + (i + 0.5) / n));
         const k = j * n + i;
         const h = sculpt(site, ex, ey, grid[k]);
-        if (Math.hypot(ex, ey) < site.radius[1]) { grid[k] = h; water[k] = h < 0 ? 1 : 0; }
+        if (Math.hypot(ex, ey) < site.radius[1]) { grid[k] = h; water[k] = h < 0 ? 1 : 0; ours[k] = 1; }
       }
     }
   }
@@ -259,7 +260,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
       const north = 3 * (grid[up * n + i] - grid[down * n + i]) / ((down - up) * spacing);
       const len = Math.sqrt(east * east + north * north + 1);
       let wet = water[k];
-      if (mapped) wet = water[k] || mapped[k] ? 1 : 0;
+      if (mapped) wet = water[k] || (mapped[k] && !ours?.[k]) ? 1 : 0;
       else if (!wet && colour && Math.abs(east) + Math.abs(north) < 0.02) {
         // Lakes and rivers: level, dark, and blue
         const b = colour[k * 4 + 2];

@@ -203,7 +203,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         elevation: deep ? null : new URL(heightUrl(tile.z, tile.x, tile.y), location.href).href,
         patch: deep ? cutPatch(tile) : null,
         coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
-        water: rivers && tile.z >= WATER_ZOOM[0] && !tile.site ? waterOf(tile) : null,
+        water: rivers && tile.z >= WATER_ZOOM[0] ? waterOf(tile) : null,
       });
     }
   }
@@ -696,7 +696,7 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
       uCoarse: { value: new THREE.Vector2(tile.z < 8 ? 1 : 0, tile.z < 9 ? 1 : 0) },
       uMorph: { value: 0 },
       uFade: { value: 1 },
-      uVeiled: { value: new THREE.Vector2(tile.z < 13 ? 1 : tile.mapped ? 2 : 0, tile.z < 14 ? 1 : tile.parent?.mapped ? 2 : 0) },
+      uVeiled: { value: new THREE.Vector2(tile.z < 13 ? 1 : tile.mapped && !cape ? 2 : 0, tile.z < 14 ? 1 : tile.parent?.mapped && !cape ? 2 : 0) },
       uLit: { value: new THREE.Vector4() },
       uStreets: { value: white },
       uStreetWindow: { value: new THREE.Vector3(0, 0, 1) },
