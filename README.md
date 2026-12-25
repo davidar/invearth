@@ -11,7 +11,7 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 - **A world that bends** - One slider takes the Earth from round, to flat, to inside out, while you stand on it
 - **Real geography** - Satellite imagery and terrain for the whole planet, streamed as you fly. The two capes and their lighthouses are modelled by hand, and flash with their real rhythms
 - **Real light** - Scattering, long shadows, light shafts, and the sun where it should be. The far side of the world lights the night
-- **Weather** - Clouds you can fly through, whole weather systems overhead, lightning, aurora
+- **Weather** - Clouds you can fly through, storms that turn overhead, lightning, aurora
 - **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it and whatever stands beside it
 - **Cities** - Streets and buildings as they are on the map, with their lights on at night and the clouds glowing above them
 - **Life** - Bushes and grass wherever the photographs show them, gulls, ships with their wakes, aircraft with their trails

@@ -88,6 +88,12 @@ Notes
   no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
   falls on a cliff in stripes
+- Greenland and Antarctica have heights only from zoom 6 on, and shallower tiles of them are blank:
+  zoom 4 and 5 are put together from those below (`isHoled()`, `patchwork()`), zoom 3 passes for water,
+  so `polar()` in composite.js tells ice sheets from pack ice. In Antarctica the last rows of a tile
+  are often missing too, which `mend()` fills, or there'd be trenches miles deep between tiles
+- The tiles end at 85 degrees. Seen from outside, the holes at the poles are drawn as sea (`ground` in
+  composite.js), and `polar()` puts ice on it
 - The mesh is coarser than the coast. Where it climbs out of the water, that's shore (`ashore` in
   shaders/terrain.js), and looks like the photograph further uphill
 - Near the capes steep ground is painted as bare rock, fading out along the coast (`ROCKY`). Never
@@ -127,8 +133,9 @@ Notes
 - `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
   view (`view.depth`, `view.ahead()`) and what's overhead. `readings` in main.js take turns, so that
   no frame pays for them all. New names need letters that are in `public/fonts/serif.woff2`
-- `public/textures/earth_clouds*.jpg` are retouched: two storms off Mexico had flat, cut-off tops, and
-  the ice of East Antarctica was down as cloud
+- `public/textures/earth_clouds*.jpg` are retouched: two storms off Mexico had flat, cut-off tops, a
+  sheet over the Lesser Antilles ended in a dead straight line, which from Flores we look along, and the
+  ice of East Antarctica was down as cloud. Only the retouched blocks were coded again (`jpegtran -drop`)
 - Phones start at level 0 with a smaller cloud map. Touch screens get a pad to fly with; what's
   different about them is under "Touch" in style.css. An upright screen sees more (`view.opening`)
 - A phone may take the graphics card away from a page in the background. All that was on it is lost,
