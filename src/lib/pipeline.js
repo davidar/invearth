@@ -283,20 +283,24 @@ export function createPipeline(renderer, maps, level = 2) {
 
   // One depth buffer can't span a railing and a continent. Draw what's beyond
   // `split` first, then start the depth afresh for what's nearer.
+  const ahead = new THREE.Vector3();
   function renderWorld() {
     const { near, far, position } = camera;
     const split = near * 1200;
+    // It's a matter of depth, not of distance: they differ towards the sides
+    camera.getWorldDirection(ahead);
+    const depth = (p) => (p.x - position.x) * ahead.x + (p.y - position.y) * ahead.y + (p.z - position.z) * ahead.z;
     if (split < 300) {
       range(split * 0.99, far);
-      terrain.only((tile) => tile.near + tile.radius * 2 > split);
-      sift((s, seen) => seen && s.center.distanceTo(position) + s.radius > split * 0.99, 0);
+      terrain.only((tile) => depth(tile.bent) + tile.radius > split * 0.99);
+      sift((s, seen) => seen && depth(s.center) + s.radius > split * 0.99, 0);
       renderer.render(land, camera);
       renderer.render(things, camera);
       renderer.clearDepth();
       range(near, split);
-      terrain.only((tile) => tile.near < split);
+      terrain.only((tile) => depth(tile.bent) - tile.radius < split);
     }
-    sift((s, seen) => seen && (split >= 300 || s.center.distanceTo(position) - s.radius < split), 1);
+    sift((s, seen) => seen && (split >= 300 || depth(s.center) - s.radius < split), 1);
     renderer.render(land, camera);
     renderer.render(things, camera);
     range(near, far);
