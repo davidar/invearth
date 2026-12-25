@@ -2,6 +2,7 @@ import { SITES, sculpt, toSite } from './sites.js';
 import { drawStreets } from './streets.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
+import { DEM, loadHeights } from './heights.js';
 import { sample } from './grid.js';
 
 /**
@@ -15,17 +16,14 @@ const DEG = Math.PI / 180;
 const SEGMENTS = 64;
 const ROW = SEGMENTS + 1;
 const SKIRT = SEGMENTS * 4;
-const DEM = 256;   // samples across an elevation tile
 const FINE = 128;  // samples across tiles deeper than the elevation data goes
 const PLOTS = 16;  // squares across a tile, for finding bare ground
 
 const BORDER = 12;  // of the neighbours, round a coast
 const WIDE = DEM + 2 * BORDER;
-const SEA_LEVEL = '#0186a0';  // as elevation tiles write it
 
 const canvas = new OffscreenCanvas(DEM, DEM);
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
-const wide = new OffscreenCanvas(WIDE, WIDE).getContext('2d', { willReadFrequently: true });
 
 self.onmessage = async ({ data: job }) => {
   try {
@@ -36,8 +34,8 @@ self.onmessage = async ({ data: job }) => {
     }
     const [satellite, elevation, mapped] = await Promise.all([
       job.satellite && loadBitmap(job.satellite),
-      job.elevation && loadHeights(job.elevation).then((bitmap) =>
-        (job.finer && (!bitmap || isLevel(bitmap)) ? patchwork(job.finer) : bitmap)),
+      job.elevation && loadHeights(job.elevation).then((heights) =>
+        (job.finer && !heights?.some((h) => h > 0.5) ? patchwork(job.finer) : heights)),
       job.water && loadVectors(job.water.url).then((tile) => waterMask(tile, job.water, job.patch ? FINE : DEM)).catch(() => null),
     ]);
     const tile = build(job, satellite, elevation, job.coast && await coast(job.coast).catch(() => null), mapped);
@@ -55,32 +53,21 @@ function pixels(bitmap, n) {
   return ctx.getImageData(0, 0, n, n).data;
 }
 
-/** Open ocean has no elevation tiles: a 404 there just means sea level */
-const loadHeights = (url) => loadBitmap(url).catch((error) => {
-  if (error.status === 404) return null;
-  throw error;
-});
-
-function isLevel(bitmap) {
-  const data = pixels(bitmap, DEM);
-  for (let i = 0; i < data.length; i += 4) if (data[i] * 65536 + data[i + 1] * 256 + data[i + 2] > 100005) return false;
-  return true;
-}
-
 /** A tile's heights from those of the four below it, or of the four below one of those */
 async function patchwork(urls) {
   const parts = await Promise.all(urls.map((url) => (Array.isArray(url) ? patchwork(url) : loadHeights(url))));
-  const g = new OffscreenCanvas(DEM, DEM).getContext('2d');
-  g.imageSmoothingEnabled = false;   // they're numbers, not colours
-  g.fillStyle = SEA_LEVEL;
-  g.fillRect(0, 0, DEM, DEM);
-  parts.forEach((part, i) => {
+  const heights = new Float32Array(DEM * DEM); // the sea, where there's nothing
+  const half = DEM / 2;
+  // Without the last row and column, which may be missing: see mend()
+  const from = (i) => Math.floor(((i + 0.5) * (DEM - 1)) / half);
+  parts.forEach((part, k) => {
     if (!part) return;
-    // Without the last row and column, which may be missing: see mend()
-    g.drawImage(part, 0, 0, DEM - 1, DEM - 1, (i & 1) * DEM / 2, (i >> 1) * DEM / 2, DEM / 2, DEM / 2);
-    part.close();
+    const corner = (k >> 1) * half * DEM + (k & 1) * half;
+    for (let j = 0; j < half; j++) {
+      for (let i = 0; i < half; i++) heights[corner + j * DEM + i] = part[from(j) * DEM + from(i)];
+    }
   });
-  return g.canvas.transferToImageBitmap();
+  return heights;
 }
 
 /** How much of each cell is water on the map, 0 to 255, over a tile or a part of it */
@@ -168,19 +155,18 @@ const coasts = new Map();
 function coast({ key, urls, spacing }) {
   let field = coasts.get(key);
   if (!field) {
-    field = Promise.all(urls.map((url) => url && loadHeights(url))).then((bitmaps) => {
-      wide.fillStyle = SEA_LEVEL;
-      wide.fillRect(0, 0, WIDE, WIDE);
-      bitmaps.forEach((bitmap, i) => {
-        if (!bitmap) return;
-        wide.drawImage(bitmap, BORDER + ((i % 3) - 1) * DEM, BORDER + (Math.floor(i / 3) - 1) * DEM);
-        bitmap.close();
+    field = Promise.all(urls.map((url) => url && loadHeights(url))).then((parts) => {
+      const water = new Uint8Array(WIDE * WIDE).fill(1);
+      parts.forEach((part, k) => {
+        if (!part) return;
+        const left = BORDER + ((k % 3) - 1) * DEM;
+        const top = BORDER + (Math.floor(k / 3) - 1) * DEM;
+        for (let j = Math.max(0, -top); j < Math.min(DEM, WIDE - top); j++) {
+          for (let i = Math.max(0, -left); i < Math.min(DEM, WIDE - left); i++) {
+            if (part[j * DEM + i] > 0.5) water[(top + j) * WIDE + left + i] = 0;
+          }
+        }
       });
-      const { data } = wide.getImageData(0, 0, WIDE, WIDE);
-      const water = new Uint8Array(WIDE * WIDE);
-      for (let i = 0; i < water.length; i++) {
-        water[i] = -10000 + (data[i * 4] * 65536 + data[i * 4 + 1] * 256 + data[i * 4 + 2]) * 0.1 <= 0.5 ? 1 : 0;
-      }
       return offshore(water, WIDE, spacing);
     });
     field.catch(() => coasts.delete(key));
@@ -209,11 +195,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, s
       for (let i = 0; i < n; i++) grid[j * n + i] = patchHeight(patch, (i + 0.5) / n, (j + 0.5) / n) * 1000;
     }
   } else if (elevation) {
-    const data = pixels(elevation, n);
-    elevation.close();
-    for (let i = 0; i < grid.length; i++) {
-      grid[i] = -10000 + (data[i * 4] * 65536 + data[i * 4 + 1] * 256 + data[i * 4 + 2]) * 0.1;
-    }
+    grid = elevation;
     // In Antarctica the last hundred metres of a tile may be missing: a ditch, miles deep
     if (y / count > 0.68) {
       const most = 2 ** Math.max(z - 8, 0) + 1;

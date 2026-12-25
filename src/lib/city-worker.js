@@ -1,6 +1,7 @@
 import earcut from 'three/src/extras/lib/earcut.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
+import { DEM, loadHeights } from './heights.js';
 
 /**
  * Stands the buildings of one map tile on the ground: walls and roofs out of
@@ -15,7 +16,6 @@ import { loadBitmap, unpack } from './photo.js';
  */
 const DEG = Math.PI / 180;
 const ZOOM = 15;
-const DEM = 256;
 const HOUSE = 0;
 const FLATS = 1;
 const OFFICES = 2;
@@ -80,19 +80,22 @@ async function towering(url, tall) {
   return bits;
 }
 
+const unlessThereIsNone = (error) => {
+  if (error.status === 404 || error.status === 422) return null;
+  throw error;
+};
+
 async function loadPixels(url) {
-  const bitmap = await loadBitmap(url).catch((error) => {
-    if (error.status === 404 || error.status === 422) return null; // there is none
-    throw error;
-  });
+  const bitmap = await loadBitmap(url).catch(unlessThereIsNone);
   if (!bitmap) return null;
   ctx.drawImage(bitmap, 0, 0, DEM, DEM);
   return { bitmap, data: ctx.getImageData(0, 0, DEM, DEM).data };
 }
 
 async function build({ x, y, vectors, elevation, window, satellite, avoid, iron, tall: least }) {
-  const [tile, relief, picture] = await Promise.all([loadVectors(vectors), loadPixels(elevation), satellite && loadPixels(satellite)]);
-  relief?.bitmap.close();
+  const [tile, relief, picture] = await Promise.all([
+    loadVectors(vectors), loadHeights(elevation).catch(unlessThereIsNone), satellite && loadPixels(satellite),
+  ]);
   const { extent, features } = readLayer(tile, 'building');
   const count = 2 ** ZOOM;
   const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / count)));
@@ -106,13 +109,11 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
   const texel = (px, py) => {
     const i = Math.min(DEM - 1, Math.max(0, Math.floor((px / extent) * DEM)));
     const j = Math.min(DEM - 1, Math.max(0, Math.floor((py / extent) * DEM)));
-    return (j * DEM + i) * 4;
+    return j * DEM + i;
   };
   const groundAt = (px, py) => {
     if (!relief) return 0;
-    const k = texel((window.u + (px / extent) * window.size) * extent, (window.v + (py / extent) * window.size) * extent);
-    const d = relief.data;
-    return Math.max(0.8, -10000 + (d[k] * 65536 + d[k + 1] * 256 + d[k + 2]) * 0.1);
+    return Math.max(0.8, relief[texel((window.u + (px / extent) * window.size) * extent, (window.v + (py / extent) * window.size) * extent)]);
   };
 
   // ---- which buildings, and what they stand on ----
@@ -255,7 +256,7 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
     for (let i = 0; i < outer.length; i += 2) {
       for (const t of [0.15, 0.45, 0.7]) {
         const k = texel(cx + (outer[i] - cx) * t, cy + (outer[i + 1] - cy) * t);
-        for (let c = 0; c < 3; c++) sum[c] += picture.data[k + c];
+        for (let c = 0; c < 3; c++) sum[c] += picture.data[k * 4 + c];
         n++;
       }
     }
