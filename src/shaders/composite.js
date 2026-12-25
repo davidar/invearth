@@ -339,27 +339,33 @@ export const compositeFragment = /* glsl */ `
       vec4 b = uBeam[i];
       if (b.w <= 0.0) continue;
       vec3 o = ro - uLamp[i < 3 ? 0 : 1].xyz;
-      float c = dot(rd, b.xyz), od = dot(o, rd), ob = dot(o, b.xyz);
+      float c = dot(rd, b.xyz), ob = dot(o, b.xyz);
       // The part of our view that lies ahead of the lamp
       vec2 span = vec2(0.0, tEnd);
-      float edge = -ob / (abs(c) > 1e-4 ? c : 1e-4);
+      float edge = -ob / (abs(c) > 1e-4 ? c : c < 0.0 ? -1e-4 : 1e-4);
       if (c > 0.0) span.x = max(span.x, edge); else span.y = min(span.y, edge);
       if (span.y <= span.x) continue;
-      // Where it passes closest to the beam
-      float sin2 = max(1.0 - c * c, 1e-5), sn = sqrt(sin2);
-      float tc = (c * ob - od) / sin2;
+      // Where we look deepest into it. That's not where we pass closest: it widens like a
+      // cone, and near its vanishing point goes on for ever. Across the beam we are at
+      // side, and get along by over
+      vec3 side = o - b.xyz * ob, over = rd - b.xyz * c;
+      float sin2 = max(dot(over, over), 1e-12), sn = sqrt(sin2), near = dot(side, over);
+      float w = ob * BEAM_WIDTH + LENS, dw = c * BEAM_WIDTH, down = sin2 * w - dw * near;
+      float tc = down > 0.0 ? min((dw * dot(side, side) - near * w) / down, FAR) : FAR;
       float t = clamp(tc, span.x, span.y), s = ob + c * t;
       // From high up a beam is thinner than a pixel: spread it out
-      float r = length(vec2(s * BEAM_WIDTH + LENS, mix(0.7, 1.7, smoothstep(2.0, 12.0, t)) * pixel * t));
-      vec3 gap = o + rd * tc - b.xyz * (ob + c * tc);
-      float q = dot(gap, gap) / (r * r);
+      float blur = mix(0.7, 1.7, smoothstep(2.0, 12.0, t)) * pixel;
+      float r = length(vec2(s * BEAM_WIDTH + LENS, blur * t)), rc = length(vec2(max(ob + c * tc, 0.0) * BEAM_WIDTH + LENS, blur * tc));
+      vec3 gap = side + over * tc;
+      float q = dot(gap, gap) / (rc * rc);
       if (q > 9.0) continue;
       // How much of the beam's thickness is in front of whatever we see there
       vec2 cut = clamp((span - tc) * sn / r * 1.2, -8.0, 8.0);
       float part = 0.5 * (tanh(cut.y) - tanh(cut.x));
       vec3 at = o + rd * t;
-      // Near its vanishing point a pixel spans a long piece of the beam
-      float spans = log2(max(t * pixel / max(sn, 1e-3) * 366.0, 1.0));
+      // The flatter we look into the beam the longer is our way through it, and
+      // near its vanishing point we see only the average of the mist
+      float spans = log2(max(r * 0.7 / max(sn, 1e-3) * 366.0, 1.0));
       float mist = 0.55 + 0.9 * mix(textureLod(uNoise, (at + vec3(uTime * 0.004, 0.0, 0.0)) / 0.35, spans).a, 0.5, smoothstep(0.5, 4.0, spans));
       float phase = 0.35 + 1.3 * pow(max(c * -1.0, 0.0), 6.0) + 0.4 * c * c;
       // Only the lowest air is misty. And the higher we are the larger than life:
@@ -367,14 +373,14 @@ export const compositeFragment = /* glsl */ `
       float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 7.0 * smoothstep(1.5, 24.0, t));
       // Right over our heads it dazzles; but not when it comes straight at us. We see
       // the shafts in it there, the mist blowing through, and every drop
-      float over = sin2 * sin2 * exp(-t * t / 0.00022);
-      if (over > 0.01) {
+      float close = sin2 * sin2 * exp(-t * t / 0.00022);
+      if (close > 0.01) {
         float shaft = textureLod(uNoise, (at - b.xyz * dot(at, b.xyz) * 0.94) / 0.0052, 0.0).a;
         float wisp = textureLod(uNoise, (at - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime) / 0.0125, 0.0).r;
-        mist *= mix(1.0, clamp(3.4 * (shaft - 0.34), 0.0, 2.0) * smoothstep(0.18, 0.80, wisp) * 1.7, min(over * 1.6, 1.0));
-        sum += LAMP * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * over * 5200.0;
+        mist *= mix(1.0, clamp(3.4 * (shaft - 0.34), 0.0, 2.0) * smoothstep(0.18, 0.80, wisp) * 1.7, min(close * 1.6, 1.0));
+        sum += LAMP * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * close * 5200.0;
       }
-      murk *= 1.0 + 5.0 * over;
+      murk *= 1.0 + 5.0 * close;
       murk *= 1.0 - 0.62 * smoothstep(0.35, 0.80, -c) * smoothstep(0.0, 0.34, sin2);
       sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
     }
