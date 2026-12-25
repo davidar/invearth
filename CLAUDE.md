@@ -29,7 +29,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    is, distance. In two depth ranges: one depth buffer can't span a railing and a continent. What
    goes in which is decided by depth, not distance, or the ground has a gap where they meet
 2. Three sun shadow maps in one texture; in the far ones shallower tiles stand in for deep ones, and
-   nothing is drawn whose shadow falls outside the picture (`falls()`)
+   nothing is drawn whose shadow falls outside the picture (`falls()`). How much they cover goes by
+   height above the ground, never above the sea
 3. The sea: FFT waves (lib/sea.js), a mesh in rings around the camera, its own small buffer
 4. Volumetric clouds near the camera, with their own temporal filter
 5. The sky (or the far side of the world) as a small map, for light and reflections
@@ -38,11 +39,13 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    Alpha carries a distance for step 8
 7. Lights of ships and aircraft
 8. Temporal filter. While the world is whole (bend -1 or 1) it rolls rigidly, so reprojection is
-   one matrix computed in doubles; flat, half open or bending it goes through `locate()`. Reflections
-   in the sea are one random ray per pixel and frame: past the nearest waves it takes longer over them
-   and shares between neighbours (`uChance`)
-9. Bloom, eye adaptation (1x1 target; only opens wide at night; it also notes the average colour of the
-   picture, a little of which strays everywhere and keeps shade from being pitch black), grade, grain
+   one matrix computed in doubles; flat, half open or bending it goes through `locate()`. A frame's
+   colour at the middle of a pixel is gathered from the nine samples around it: one sample alone is
+   all or nothing at an edge, and edges shimmer. Reflections in the sea are one random ray per pixel
+   and frame: past the nearest waves it takes longer over them and shares between neighbours (`uChance`)
+9. Bloom, eye adaptation (1x1 target; opens wide at night, and by day only where all is in the shade; it
+   also notes the average colour of the picture, a little of which strays everywhere and keeps shade from
+   being pitch black), grade, grain
 
 Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
@@ -55,7 +58,7 @@ Notes
   call it the moon. Towns light the clouds above them: `townGlow()`
 - In the normal's w exactly 0 is land, 0.012 to 1 water, and there must be nothing in between:
   street light and depth of water share the albedo's alpha
-- A hollow-world ray meets air twice, near you and at the far side: two `march()` calls
+- A hollow-world ray meets air twice, near you and at the far side: `march()` runs twice, in a loop
 - Light is linear until `finalFragment`
 - `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land
 - `level` (0 to 2) is how much detail to draw: chosen by timing the title at start-up, lowered if
@@ -71,7 +74,8 @@ Notes
   spread work, so that stills and video always come out the same
 - `use()` compiles every shader before the title shows, and `rehearse()` draws each of them once.
   Anything drawn later for the first time would make the film falter, so a new shader needs a mesh
-  that takes part in that
+  that takes part in that. (The ground's own and that of ships' lamps don't: they're in use before the
+  title shows)
 - A beam is a cone, and is evaluated where a ray gets deepest into it, not where it passes closest
   (`beamGlow()`): near its end the two are far apart
 - Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
@@ -88,6 +92,11 @@ Notes
   no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
   falls on a cliff in stripes
+- Heights are measured in the middle of cells, so a tile's rim is half a cell past the last of them:
+  `lib/grid.js` goes on there as steeply as before. Clamp them instead and there's a step between tiles
+- Photographs have shade in them. Steep slopes that were dark that day are lightened (`shaded` in
+  shaders/terrain.js), and shadows are looked up a little out from mountainsides (`rough` in
+  composite.js), or the facets of the mesh would cast them on each other
 - Greenland and Antarctica have heights only from zoom 6 on, and shallower tiles of them are blank:
   zoom 4 and 5 are put together from those below (`isHoled()`, `patchwork()`), zoom 3 passes for water,
   so `polar()` in composite.js tells ice sheets from pack ice. In Antarctica the last rows of a tile
@@ -121,13 +130,16 @@ Notes
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
   green; blocks that look alike are drawn all at once, and those on bare ground or out of sight
   skipped: tile workers mark where anything could grow, and how high that is (`plots`).
+  Heights on the plants' maps count from the ground below us (`uMapFrom`): half floats are too coarse
+  for metres a mile up.
   `lib/birds.js` - Gulls, which take fright and leave as the horizon lifts. `lib/traffic.js`
 - `lib/score.js` plays `public/audio`; the film's clock follows it. The music is made by
   `tools/score` (`publish.sh` renders and encodes it all, about a minute)
 - `lib/recorder.js` - Records the film from the page. Captions and credits are HTML, so it writes them
   onto each frame itself, where the page has them
 - `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
-  lift us over them (`follow()`). `src/main.js` - Modes, interface, links. `lib/places.js` - Places
+  lift us over them (`follow()`). While the world isn't whole its middle is a ceiling (`roof()`), and
+  whoever sets the bend outright must call `fit()`: past the middle there's nothing to draw. `src/main.js` - Modes, interface, links. `lib/places.js` - Places
 - Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. `hover`
   keeps our height while the ground is still changing under us
 - `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
