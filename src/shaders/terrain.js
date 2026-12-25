@@ -83,7 +83,7 @@ export const terrainFragment = /* glsl */ `
   }
   vec3 mend(vec3 c, float how, float land) { return how > 1.5 ? unshade(c, land) : how > 0.5 ? unveil(c, land) : c; }
 
-  float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+  float hash1(float x) { x = fract(x * 0.1031); x *= x + 33.33; return fract(2.0 * x * x); } // no sin(): every card has its own
   float noise1(float x) {
     float i = floor(x), f = fract(x);
     return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f));

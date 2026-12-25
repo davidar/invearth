@@ -634,7 +634,7 @@ async function init() {
     renderer.setAnimationLoop(loop);
     if (import.meta.env.DEV) {
       window.invearth = {
-        THREE, view, terrain, pipeline, renderer, score, goTo, PLACES,
+        THREE, view, terrain, pipeline, renderer, score, goTo, playFilm, PLACES,
         get quality() { return quality; }, get level() { return level; }, speed, get mode() { return mode; }, get filmTime() { return filmTime; },
       };
     }

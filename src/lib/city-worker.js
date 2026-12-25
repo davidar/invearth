@@ -159,6 +159,7 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
 
   // ---- walls and roofs ----
   let peak = 0;
+  const standing = new Map(); // walls by their corners: from what height to what height
   for (const b of buildings) {
     const { outer, holes, size, seed, height, from, tower, slice } = b;
     const base = Math.round((feet.get(b.whole) - lowest) * 10);
@@ -199,11 +200,23 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
         if ((ax <= 0 && bx <= 0) || (ay <= 0 && by <= 0) || (ax >= extent && bx >= extent) || (ay >= extent && by >= extent)) continue;
         const len = Math.hypot(bx - ax, by - ay) * unit;
         if (len < 0.2) continue;
-        const a = corner(ax, ay, from, 0, len, paint, eaves);
-        corner(ax, ay, eaves, 0, len, paint, eaves);
-        corner(bx, by, eaves, len, len, paint, eaves);
-        corner(bx, by, from, len, len, paint, eaves);
-        index.push(a, a + 1, a + 2, a, a + 2, a + 3);
+        // Some are on the map twice, or in parts that overlap. Walls in the same place would
+        // fight over it, so only build where there's none yet
+        const where = `${ax},${ay},${bx},${by}`;
+        const others = (!tower && standing.get(where)) || [];
+        standing.set(where, [...others, [from + base / 10, eaves + base / 10]]);
+        let bare = [[from, eaves]];
+        for (const other of others) {
+          const [low, high] = other.map((h) => h - base / 10);
+          bare = bare.flatMap(([a, b]) => [[a, Math.min(b, low)], [Math.max(a, high), b]]).filter(([a, b]) => b - a > 0.1);
+        }
+        for (const [low, high] of bare) {
+          const a = corner(ax, ay, low, 0, len, paint, eaves);
+          corner(ax, ay, high, 0, len, paint, eaves);
+          corner(bx, by, high, len, len, paint, eaves);
+          corner(bx, by, low, len, len, paint, eaves);
+          index.push(a, a + 1, a + 2, a, a + 2, a + 3);
+        }
       }
     }
 
