@@ -73,6 +73,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .film #end.on ~ #credits { opacity: 0; }
 .film.idle { cursor: none; }
 .film.idle #view { cursor: none !important; }
+@media (max-height: 460px) { #title { padding-bottom: 33vh; gap: 20px; } } /* clear of the Earth, on a phone held sideways */
 @media (max-width: 1200px) { #keys { bottom: 110px; } } /* or they'd run into the buttons */
 @media (max-width: 900px) {
   #keys { display: none; }
@@ -106,6 +107,13 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   #pad i { position: absolute; left: 34px; top: 34px; width: 42px; height: 42px; border-radius: 50%; background: #f4efe690; pointer-events: none; }
   #credits { left: 0; right: 0; bottom: calc(4px + var(--low)); max-width: none; text-align: center; font-size: min(11px, 2.7vw); }
 }
+/* Held sideways, the controls stand between the pad and the list */
+@media (pointer: coarse) and (orientation: landscape) {
+  #tools { left: calc(50vw - 11px + (var(--left) - var(--right)) / 2); max-width: calc(100vw - 298px - var(--left) - var(--right)); }
+  #buttons { flex-wrap: wrap; justify-content: center; }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-width: 740px) { #buttons { gap: 0; } #buttons button { padding-inline: 6px; } }
+@media (pointer: coarse) and (max-height: 340px) { #where .seen { display: none; } #bend input { width: 24vw; } }
 /* Held upright, everything is stacked, and the pad is for the right thumb */
 @media (pointer: coarse) and (orientation: portrait) {
   .upright { display: inline; }
