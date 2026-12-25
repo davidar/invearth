@@ -3,14 +3,21 @@ import { bendChunk, liftChunk, toneChunk } from './world.js';
 
 export const ROCKY = 1.6; // km from the lighthouses that cliffs are drawn as bare rock
 
+/** How much of its own shape a tile has. With the rest it's still like the part of its parent that it melts out of */
+export const meltChunk = /* glsl */ `
+  uniform float uMorph;   // distance at which this tile takes over from its parent
+  uniform float uFade;    // and how far it has, since it came
+  float ownShape(vec3 at, vec3 eye) { return min(uFade, 1.0 - smoothstep(0.72, 1.0, length(at - eye) / uMorph)); }
+  // From where that's measured: the higher of the two shapes, as tiles are chosen by their highest point
+  float crest(vec2 heights) { return lift(max(max(heights.x, heights.y), 0.0)); }
+`;
+
 export const terrainVertex = /* glsl */ `
   ${bendChunk}
   ${liftChunk}
+  ${meltChunk}
   in vec2 aHeight;        // true height, and the same as the parent tile has it; km
   uniform vec3 uCenter;
-  uniform float uMorph;   // distance at which this tile takes over from its parent
-  uniform float uHasParent;
-  uniform float uFade;
   out vec2 vUv;
   out vec3 vLocal;        // from the camera, in the bent world
   out vec3 vRel;          // from the tile's centre, unbent, in the Earth frame
@@ -19,11 +26,7 @@ export const terrainVertex = /* glsl */ `
   void main() {
     vUv = uv;
     vec3 up = normalize(uCenter + position);
-    vec3 flatPlace = bendPoint((modelMatrix * vec4(position, 1.0)).xyz);
-    vFine = 1.0;
-    if (uHasParent > 0.5) {
-      vFine = min(uFade, 1.0 - smoothstep(0.72, 1.0, length(flatPlace - cameraPosition) / uMorph));
-    }
+    vFine = ownShape(bendPoint((modelMatrix * vec4(position + up * crest(aHeight), 1.0)).xyz), cameraPosition);
     vHeight = mix(aHeight.y, aHeight.x, vFine);
     // The sea bed is only drawn just below the surface: its true depth is noted instead
     vRel = position + up * lift(max(vHeight, -0.0025));
@@ -49,7 +52,7 @@ export const terrainFragment = /* glsl */ `
   uniform vec3 uCape;          // the lighthouse, seen from the tile's centre
   uniform vec4 uRock;          // colour of bare cliffs near it, and how much to use it
   uniform float uBeds;         // layered sandstone, or columns of lava
-  uniform vec2 uVeiled;        // the photograph, and its parent's: 1 may be faded near the sea, 2 is certain of its water
+  uniform vec2 uVeiled;        // the photograph, and its parent's: 1 may be faded near the sea; more, and the map is certain of its water
   uniform sampler2D uStreets;  // street lights: sodium, white
   uniform sampler2D uParentStreets;
   uniform vec3 uStreetWindow;
@@ -128,9 +131,21 @@ export const terrainFragment = /* glsl */ `
     n.xy *= liftSlope(vHeight) / 3.0;   // slopes are stored at three times life
     vec3 normal = normalize(east * n.x + north * n.y + dir * n.z);
 
+    float certain = step(1.1, uVeiled.x), kind = slope.a / max(slope.b, 0.004), sea = smoothstep(0.5, 0.9, kind);
+    float run = (1.0 - sea) * min(kind / ${FALLS.toFixed(1)}, 1.0);   // up to 0.2 rapids, and above that it falls
+    float still = certain * slope.b * (1.0 - min(run * 5.0, 1.0));
+    if (still > 0.0) {
+      // Boats, whitecaps and noise are brighter than the water around them. And where all of it
+      // is white and grey, though it lies level, that was the sun in it that day
+      vec3 around = tone(textureLod(uSatellite, uWindow.xy + vUv * uWindow.z, 5.0).rgb, uCoarse.x);
+      float least = min(around.r, around.b), most = max(around.r, max(around.g, around.b));
+      albedo = mix(albedo, min(albedo, around * 1.2 + 0.004), still);
+      albedo = mix(albedo, vec3(0.026, 0.056, 0.049), still * (1.0 - sea) * smoothstep(0.07, 0.22, least) * smoothstep(0.50, 0.72, least / (most + 0.001)));
+    }
     // Sand is warm, water isn't. Glint and surf in the photograph still count: they're a
-    // little warm in all, but hardly for how bright they are
-    float sand = (albedo.r - albedo.b) * min(0.30 / (albedo.r + albedo.b + 0.001), 1.0);
+    // little warm in all, but hardly for how bright they are. And there are brown rivers:
+    // where the map says water, only what's as bright as sand is sand
+    float sand = (albedo.r - albedo.b) * min(0.30 / (albedo.r + albedo.b + 0.001), 1.0) * mix(1.0, smoothstep(0.45, 0.70, albedo.r + albedo.b), certain);
     float water = slope.b * (1.0 - smoothstep(0.02, 0.05, sand * (1.0 - slope.b * 0.6)));
     // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
     float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
@@ -139,12 +154,11 @@ export const terrainFragment = /* glsl */ `
     vec3 facet = cross(dFdx(vRel), dFdy(vRel));
     vec2 across = dFdx(vUv), along = dFdy(vUv);
     vec2 uphill = vec2(along.y * dFdx(vHeight) - across.y * dFdy(vHeight), across.x * dFdy(vHeight) - along.x * dFdx(vHeight)) * sign(across.x * along.y - across.y * along.x);
-    float kind = slope.a / max(slope.b, 0.004), sea = smoothstep(0.5, 0.9, kind);
     // By the lighthouses there are none: what's level is a reef, or a beach
     float ashore = sea * max(smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24)),
       uRock.a * smoothstep(-0.0003, 0.0002, vHeight));
     // And where a river falls it's no mirror, but white, as in the photograph
-    float falls = (1.0 - sea) * min(kind / ${FALLS.toFixed(1)}, 1.0) * smoothstep(0.16, 0.40, dot(albedo, vec3(0.3, 0.6, 0.1)));
+    float falls = max(run - 0.2, 0.0) * 1.25 * smoothstep(0.16, 0.40, dot(albedo, vec3(0.3, 0.6, 0.1)));
     water *= 1.0 - max(ashore, falls);
     if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
     if (ashore * slope.b > 0.01) {

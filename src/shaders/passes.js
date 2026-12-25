@@ -454,7 +454,7 @@ export const taaFragment = /* glsl */ `
       old = held;
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
-      soft = max(h.a, 0.0) + 0.4 * dot(f, 1.0 - f);
+      soft = max(h.a, 0.0) + 0.4 * max(dot(f, 1.0 - f), 0.0);   // less than 0, by rounding, would mean birds
       float fresh = max(mix(0.07, 0.16, clamp(moved / 12.0, 0.0, 1.0)), 0.07 + 0.07 * min(soft, 1.0));
       fresh = max(fresh, uFresh) * (1.0 - uChance.z * chance);
       // Birds are gone before we know them. Forget them just as fast, or they'd trail a faint shadow

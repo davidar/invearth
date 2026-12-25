@@ -8,6 +8,20 @@
 /** In a slope map's fourth channel the sea is 1, and rivers are up to this where they fall */
 export const FALLS = 0.4;
 
+/** A lake lower than this lies in a hollow. Above, it's the sea, and so is the Caspian, at -28 m */
+export const HOLLOW = -40;
+
+/**
+ * How high to draw low land, in metres. Waves are up to two and a half, and would come
+ * up through fields and streets. And land below the sea, behind dikes or in deserts,
+ * can't be drawn where it is. In hollows it's a little higher still: that's how lakes
+ * are told from the sea
+ */
+export function dry(h) {
+  if (h > 20) return h;
+  return h > 0 ? Math.cbrt(h * h * h + 17) : 2.57 + 1.8 * Math.min(Math.max((h + 20) / (HOLLOW + 20), 0), 1);
+}
+
 /** What comes before a, given those after it. Cliffs don't go on: they'd end in a spike */
 function onward(a, b, c) {
   const last = a - b;

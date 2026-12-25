@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { EARTH_RADIUS as R, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
 import { bendChunk, liftChunk } from '../shaders/world.js';
-import { terrainVertex, terrainFragment, ROCKY } from '../shaders/terrain.js';
+import { terrainVertex, terrainFragment, meltChunk, ROCKY } from '../shaders/terrain.js';
 import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
 import { photoTexture, release, sentOff } from './gpu.js';
@@ -35,6 +35,7 @@ const UPLOADS = 2;           // tiles to take in per frame
 const PACE = 3;              // frames from one choice of tiles to the next
 const PATIENCE = 5;          // a tile that fails so often isn't waited for
 const SURVEYED = 6;          // km around us that plants are mapped in, in view or not
+const NEVER = 1e9;           // km: a tile that near its parent's turn is all its own
 const SEGMENTS = 64;
 const ROW = SEGMENTS + 1;
 const NOISE_PERIOD = 8; // km; matches the shaders
@@ -90,6 +91,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   let version = 0;
   let rivers = false;
   let lampsCame = -1;
+  let hurry = false;   // it's dark, and somebody waits for the land to be there
+  let coming = null;   // in a hurry: the tiles there will be once all have come
+  let firstLit = [];   // and those whose street lights are worth waiting for
   const chart = new THREE.Scene();  // for drawing tiles as a map
   chart.matrixWorldAutoUpdate = false;
 
@@ -122,17 +126,31 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     return tile;
   }
 
-  /** From an eye to the nearest part of a tile, in the bent world */
+  /** From where to where a tile's land reaches, km. Until it has come, as far as a shallower one knows */
+  function spanOf(tile) {
+    if (tile.state === 'ready') return tile.span;
+    let from = tile.parent;
+    while (from && from.state !== 'ready') from = from.parent;
+    if (!tile.guess || tile.guess.from !== from) tile.guess = { from, ...(from ? spanWithin(from, tile) : LEVEL) };
+    return tile.guess;
+  }
+  /** From an eye to the nearest part of a tile, in the bent world. Not to the sea far below it: most land is high up */
   function reach(tile, eye) {
+    const tall = (eye.tall ??= exaggeration(eye.altitude));
+    const span = spanOf(tile), low = lift(span.low, tall), high = lift(span.high, tall);
     const s = R * Math.acos(THREE.MathUtils.clamp(tile.dir.dot(eye.dir), -1, 1));
-    const near = Math.max(0, s - tile.size * 0.6);
-    const th = near * eye.k;
-    const d = Math.hypot(Math.sin(th) / eye.k, eye.altitude - (1 - Math.cos(th)) / eye.k);
-    if (!eye.frustum || tile.size > 2000) return d;
+    const th = Math.max(0, s - tile.size * 0.6) * eye.k, c = Math.cos(th), sn = Math.sin(th);
+    // To where it begins, at the level of the sea, and up from there as far as it goes
+    const across = sn / eye.k, down = eye.altitude - (1 - c) / eye.k;
+    const h = THREE.MathUtils.clamp(down * c + across * sn, 0, high);
+    const d = Math.hypot(across - h * sn, down - h * c);
+    if (!eye.frustum || tile.size > 2000) { tile.seen = true; return d; }
     // Out of sight, half the detail will do
-    bend(local.copy(tile.center).applyMatrix4(eye.matrix), eye.k, sphere.center);
-    sphere.radius = tile.size * 0.8 + 1;
-    return eye.frustum.intersectsSphere(sphere) ? d : d * 2;
+    bend(local.copy(tile.center).setLength(R + (low + high) / 2).applyMatrix4(eye.matrix), eye.k, sphere.center);
+    sphere.radius = tile.size * 0.8 + (high - low) / 2 + 1;
+    if (!eye.frustum.intersectsSphere(sphere)) return d * 2;
+    tile.seen = true;
+    return d;
   }
   /** The coarsest mesh of a tile that's less than so many km off: 0 to 3 */
   function weaveFor(tile, off) {
@@ -151,6 +169,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   /** How near is it to those we draw for, and to anybody who wants it to be there? */
   function measure(tile, eyes) {
     tile.distance = tile.nearest = Infinity;
+    tile.seen = false;
     for (const eye of eyes) {
       const d = reach(tile, eye);
       tile.nearest = Math.min(tile.nearest, d);
@@ -165,23 +184,54 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     else if (tile.failures < PATIENCE) waiting = true;
   }
 
+  /** A tile that has come before the one it's part of waits for that, unless it's not going to come any more */
+  function isAwaited({ tile, result }) {
+    if (result.streets) return true;
+    const { parent } = tile;
+    if (!parent || parent.state === 'ready' || parent.state === 'loading' || (parent.state === 'new' && parent.lastUsed > frame - 60)) return true;
+    tile.state = 'new';
+    return false;
+  }
+
   /** It didn't come. When to ask again? Soon at first, then ever later */
   function again(tile) {
     waiting = true;
     return performance.now() + 2500 * 2 ** Math.min(tile.failures++, 5);
   }
 
+  const isFinest = (tile) => tile.z >= (tile.site ? MAX_ZOOM : IMAGE_ZOOM);
+  const splits = (tile) => !isFinest(tile) && tile.nearest < splitsAt(tile);
+  function askBelow(tile, eyes) {
+    const children = [0, 1, 2, 3].map((i) => getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1), tile));
+    for (const child of children) {
+      measure(child, eyes);
+      request(child);
+    }
+    return children;
+  }
+  /** The tile whose heights serve this one: itself, or a shallower one */
+  function heightTile(tile) {
+    let from = tile;
+    while (from.z > ELEVATION_ZOOM) from = from.parent;
+    return from;
+  }
+  /** Which tiles there will be below one that hasn't come yet is known: in a hurry they're asked for all at once */
+  function foresee(tile, eyes) {
+    const isLast = tile.state === 'absent' || !splits(tile)
+      || (tile.z >= ELEVATION_ZOOM && heightTile(tile).state !== 'ready'); // for now: they're cut from that
+    if (isLast) coming.add(tile);
+    else for (const child of askBelow(tile, eyes)) foresee(child, eyes);
+  }
+
   /** Find the tiles to draw, `visible`, and those all the eyes together would have, `wanted` */
   function select(tile, eyes, wanted, visible) {
     request(tile);
-    if (tile.state !== 'ready') return;
-    if (tile.z < (tile.site ? MAX_ZOOM : IMAGE_ZOOM) && tile.nearest < splitsAt(tile)) {
-      const children = [0, 1, 2, 3].map((i) =>
-        getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1), tile));
-      for (const child of children) {
-        measure(child, eyes);
-        request(child);
-      }
+    if (tile.state !== 'ready') {
+      if (hurry) foresee(tile, eyes);
+      return;
+    }
+    if (splits(tile)) {
+      const children = askBelow(tile, eyes);
       if (children.every((child) => child.state === 'ready')) {
         // From this far off they'd look just like their parent, and be four times the work
         const early = tile.distance >= splitsAt(tile);
@@ -189,7 +239,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         for (const child of children) select(child, eyes, wanted, early ? null : visible);
         return;
       }
-    }
+      if (hurry) for (const child of children) foresee(child, eyes);
+    } else coming?.add(tile);
     wanted.add(tile);
     visible?.add(tile);
   }
@@ -208,28 +259,46 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   }
   function wantLamps(leaves, sun) {
     dark = [];
+    firstLit = [];
     if (!sun) return;
     const wanted = new Set();
-    for (const tile of leaves) {
-      if (tile.z < STREET_ZOOM[0] || tile.dir.dot(sun) > DUSK) continue;
-      // Its own first, then those it melts into its parent with
-      const own = lampTile(tile);
-      for (const from of [own, own.parent]) {
-        if (from.z < STREET_ZOOM[0] || from.lampState || from.peak <= 0 || wanted.has(from)) continue;
-        if (performance.now() < (from.lampsAfter ?? 0)) { waiting ||= from.failures < PATIENCE; continue; }
-        wanted.add(from);
-        dark.push({ tile: from, order: tile.nearest + (from === own ? 0 : 1e4) });
+    const want = (from, order, first) => {
+      if (from.z < STREET_ZOOM[0] || wanted.has(from) || !hasLand(from)) return;
+      wanted.add(from);
+      if (first) firstLit.push(from);
+      if (from.lampState) return;
+      if (performance.now() < (from.lampsAfter ?? 0)) { waiting ||= from.failures < PATIENCE; return; }
+      dark.push({ tile: from, order, first });
+    };
+    const lit = [...leaves].filter((tile) => tile.z >= STREET_ZOOM[0] && tile.dir.dot(sun) <= DUSK);
+    // Those of a tile two steps up serve sixteen at once, and look nearly as good. In a hurry they're the first to come
+    if (hurry) {
+      for (const tile of lit) {
+        const own = lampTile(tile);
+        if (tile.seen) want(own.z - 2 >= STREET_ZOOM[0] ? own.parent.parent : own, tile.nearest - 1e5, true);
       }
+    }
+    // Its own, and then those it melts into its parent with
+    for (const tile of lit) {
+      const own = lampTile(tile);
+      want(own, tile.nearest);
+      want(own.parent, tile.nearest + 1e4);
     }
     dark.sort((a, b) => a.order - b.order);
   }
+  /** Is there any, as far as we know? */
+  function hasLand(tile) {
+    let from = tile;
+    while (from && from.state !== 'ready') from = from.parent;
+    return !from || from.peak > 0;
+  }
 
   function pump() {
-    while (jobs.size < MAX_REQUESTS && !queue.length && dark.length) {
+    while (jobs.size < MAX_REQUESTS && dark.length && (!queue.length || dark[0].first)) {
       const { tile } = dark.shift();
       const id = nextJob++;
       tile.lampState = 'loading';
-      jobs.set(id, tile);
+      jobs.set(id, { tile, lamps: true });
       const lat = Math.asin(tile.dir.y);
       workers[id % workers.length].postMessage({
         id, streets: { url: new URL(vectorUrl(tile.z, tile.x, tile.y), location.href).href, z: tile.z, lat },
@@ -239,7 +308,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       const tile = queue.shift();
       const id = nextJob++;
       tile.state = 'loading';
-      jobs.set(id, tile);
+      jobs.set(id, { tile });
       const deep = tile.z > ELEVATION_ZOOM;
       workers[id % workers.length].postMessage({
         id, z: tile.z, x: tile.x, y: tile.y,
@@ -254,9 +323,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   }
 
   function receive(result) {
-    const tile = jobs.get(result.id);
+    const { tile, lamps } = jobs.get(result.id);
     jobs.delete(result.id);
-    if (tile.lampState === 'loading' && tile.state === 'ready') {
+    if (lamps) {
       // Street lights are a nicety: if they don't come, do without for a while
       tile.lampState = result.error ? null : 'done';
       if (result.error) tile.lampsAfter = again(tile);
@@ -307,8 +376,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
 
   /** The piece of a shallower tile's heights that lies under this one */
   function cutPatch(tile) {
-    let from = tile.parent;
-    while (from.z > ELEVATION_ZOOM) from = from.parent;
+    const from = heightTile(tile);
     const scale = from.n / 2 ** (tile.z - from.z);
     const px = (tile.x / 2 ** (tile.z - from.z) - from.x) * from.n - 0.5;
     const py = (tile.y / 2 ** (tile.z - from.z) - from.y) * from.n - 0.5;
@@ -320,11 +388,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     return { data, n, x0: px - x0, y0: py - y0, scale };
   }
 
-  /** Give a tile its street lights: its own, coming up out of its parent's */
+  /** Give a tile its street lights: its own, coming up out of its parent's, or of coarser ones still */
   function lampsOf(tile, u, still) {
     const own = tile.z < STREET_ZOOM[0] ? null : litTile(tile);
     const wants = Math.min(tile.z, STREET_ZOOM[1]);
-    const before = own?.z === wants && own.parent?.lamps ? own.parent : null;
+    const before = own?.z === wants ? litTile(own.parent) : null;
     // 1: every lamp apart, 0: whole roads, -1: only a blur, until better comes
     const kind = (from) => (!from ? 0 : from.z < wants - 2 ? -1 : from.z >= LAMP_ZOOM ? 1 : 0);
     u.uLit.value.set(!own ? 0 : still ? 1 : THREE.MathUtils.clamp((clock - own.lampsAt) / 0.8, 0, 1), before ? 1 : 0, kind(own), kind(before));
@@ -347,8 +415,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         group.remove(tile.mesh);
         disposeMesh(tile.mesh);
         tile.photo?.dispose();
-        if (tile.lamps !== lightless) tile.lamps?.dispose();
       }
+      if (tile.lamps !== lightless) tile.lamps?.dispose();
+      tile.lamps = null; // some below it may be kept, and look here
       tiles.delete(tile.key);
     }
   }
@@ -361,6 +430,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     blank: blankTile(shadowMaterial),
     get drawn() { return drawn; },
     get isSettled() { return !waiting && !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && clock > lampsCame + 0.8; },
+    /** Is all the land in view as fine as it gets, or further off than so many times its tiles' size? */
+    isSharp(times) {
+      const stays = ({ z, x, y }) => [0, 1, 2, 3].some((i) => tiles.get(`${z + 1}/${x * 2 + (i & 1)}/${y * 2 + (i >> 1)}`)?.state === 'absent');
+      return drawn.every((tile) => tile.inView === false || tile.peak <= 0 || tile.distance > tile.size * times || isFinest(tile) || stays(tile));
+    },
+    /** By night, in a hurry: are there street lights wherever we look, if only roughly? */
+    get isLit() { return firstLit.every((tile) => tile.lampState === 'done' || tile.failures); },
     get stats() { return { tiles: tiles.size, drawn: drawn.length, loading: jobs.size, queued: queue.length }; },
     set slack(value) { slack = value; },
     set detail(value) { goal = SPLIT * value; if (!drawn.length) split = goal; },
@@ -376,9 +452,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
      */
     update(eyes, dt, uploads = UPLOADS, sun = null) {
       const patient = uploads === Infinity;
+      hurry = !patient && uploads > UPLOADS;
       clock += dt;
-      for (let i = 0; i < uploads && arrived.length; i++) {
-        const { tile, result } = arrived.shift();
+      arrived = arrived.filter(isAwaited);
+      for (let i = 0; i < uploads; i++) {
+        const next = arrived.findIndex(({ tile, result }) => result.streets || !tile.parent || tile.parent.state === 'ready');
+        if (next < 0) break;
+        const [{ tile, result }] = arrived.splice(next, 1);
         if (result.streets) {
           tile.lamps = result.lights ? lampTexture(result) : lightless;
           tile.lampsAt = patient ? -1 : lampsCame = clock;
@@ -389,6 +469,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         });
         tile.photo = result.photo ? photoTexture(result.photo, anisotropy) : null;
         if (tile.parent && tile.parent.z <= ELEVATION_ZOOM) inherit(result.heights, tile);
+        tile.span = spanAmong(result.heights);
+        tile.guess = null;
         tile.mesh = buildMesh(tile, result, shared);
         // Left to three, all four of a family would go up in the frame that first shows them
         for (const texture of [tile.photo, tile.mesh.material.uniforms.uSlope.value]) if (texture) renderer.initTexture(texture);
@@ -411,6 +493,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       lastEyes = eyes.map(({ dir, altitude }) => ({ dir: dir.clone(), altitude }));
 
       queue = [];
+      coming = hurry ? new Set() : null;
       waiting = false;
       const wanted = new Set();
       const visible = new Set();
@@ -429,8 +512,10 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         version++;
       }
       for (const tile of tiles.values()) if (tile.mesh) tile.mesh.visible = false;
-      queue.sort((a, b) => a.z - b.z || a.nearest - b.nearest);
-      wantLamps(wanted, sun);
+      // The coarse ones first. In a hurry, those without which the picture is most blurred
+      const blur = ({ parent }) => (parent ? (splitsAt(parent) / parent.nearest) * (parent.seen || parent.inView ? 1 : 0.25) : Infinity);
+      queue.sort(hurry ? (a, b) => blur(b) - blur(a) || a.nearest - b.nearest : (a, b) => a.z - b.z || a.nearest - b.nearest);
+      wantLamps(coming ?? wanted, sun);
       pump();
       evict(visible);
     },
@@ -449,11 +534,15 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         const c = local.copy(tile.center).applyMatrix4(matrix);
         mesh.matrixWorld.copy(matrix).setPosition(c);
         const arc = R * Math.atan2(Math.hypot(c.x, c.z), R + c.y);
+        const low = lift(tile.span.low, shared.uExag.value), high = lift(tile.span.high, shared.uExag.value);
+        c.y += R;
+        c.setLength(R + (low + high) / 2);
+        c.y -= R;
         bend(c, k, sphere.center);
         // Bent any other way than the Earth is, the ground gets wider with distance
         const end = Math.min(arc + tile.size * 0.7, R * 3);
         const wider = whole ? 1 : Math.min(2.4, Math.max(1, Math.sin(end * k) / k / (R * Math.sin(end / R))));
-        sphere.radius = (tile.size * 0.8 + lift(tile.peak, shared.uExag.value)) * wider;
+        sphere.radius = (tile.size * 0.8 + (high - low) / 2) * wider;
         (tile.bent ??= new THREE.Vector3()).copy(sphere.center);
         tile.radius = sphere.radius;
         return arc;
@@ -467,20 +556,19 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         tile.inView = arc + tile.size * 0.5 < limit && frustum.intersectsSphere(sphere);
         mesh.visible = tile.inView;
         // Seen from here, how far off may it be? Never by much, or it would reach up to the clouds
-        const away = Math.max(0, tile.distance - lift(tile.peak, shared.uExag.value));
-        tile.weave = weaveFor(tile, Math.min(away * ground.uPixel.value * slack, 0.1));
+        tile.weave = weaveFor(tile, Math.min(tile.distance * ground.uPixel.value * slack, 0.1));
         coarsen(tile, tile.weave);
         const u = mesh.material.uniforms;
-        u.uFade.value = still ? 1 : THREE.MathUtils.clamp((clock - tile.shownAt) / 0.5, 0, 1);
-        if (!tile.inView && tile.near > SURVEYED) continue; // it can only cast a shadow
         const { parent } = tile;
+        u.uFade.value = still ? 1 : THREE.MathUtils.clamp((clock - tile.shownAt) / 0.5, 0, 1);
+        u.uMorph.value = parent?.mesh && tile.near + 2 * sphere.radius > 0.7 * splitsAt(parent) ? splitsAt(parent) : NEVER;
+        if (!tile.inView && tile.near > SURVEYED) continue; // it can only cast a shadow
         u.uHasParent.value = parent?.mesh ? 1 : 0;
         photoOf(tile, u.uSatellite, u.uWindow.value);
         tile.photoSet = true;
         if (parent?.mesh) {
           photoOf(parent, u.uParentSatellite, u.uParentWindow.value);
           u.uParentSlope.value = parent.mesh.material.uniforms.uSlope.value;
-          u.uMorph.value = splitsAt(parent);
         }
         lampsOf(tile, u, still);
       }
@@ -565,6 +653,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         if (from !== tile) {
           place(from);
           from.mesh.material.uniforms.uFade.value = 1;
+          from.mesh.material.uniforms.uMorph.value = NEVER;
         }
         coarsen(from, weaveFor(from, off));
         const d = local.copy(from.bent).sub(center);
@@ -669,18 +758,20 @@ export function blankTile(material) {
 
 function createShadowMaterial(shared) {
   const uFade = { value: 1 };
+  const uMorph = { value: NEVER };
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    uniforms: { ...shared, uFade },
+    uniforms: { ...shared, uFade, uMorph, uEye: { value: eye } },
     vertexShader: /* glsl */ `
       ${bendChunk}
       ${liftChunk}
+      ${meltChunk}
       in vec2 aHeight;
-      uniform float uFade;
+      uniform vec3 uEye;
       void main() {
         // Straight up from the tile's own frame is close enough at this scale
-        vec3 q = (modelMatrix * vec4(position, 1.0)).xyz;
-        q += normalize(q + vec3(0.0, R, 0.0)) * lift(max(mix(aHeight.y, aHeight.x, uFade), -0.0025));
+        vec3 q = (modelMatrix * vec4(position, 1.0)).xyz, up = normalize(q + vec3(0.0, R, 0.0));
+        q += up * lift(max(mix(aHeight.y, aHeight.x, ownShape(bendPoint(q + up * crest(aHeight)), uEye)), -0.0025));
         gl_Position = projectionMatrix * viewMatrix * vec4(bendPoint(q), 1.0);
       }
     `,
@@ -691,11 +782,12 @@ function createShadowMaterial(shared) {
     polygonOffsetFactor: 1.5,
     polygonOffsetUnits: 2,
   });
-  // All tiles share it. While one melts out of its parent it casts the shadow of the shape it has by now:
-  // ground that is going to be higher mustn't shade itself as it is
+  // All tiles share it. Each casts the shadow of the shape it's drawn in, half melted into its parent as it
+  // may be: ground that would be higher mustn't shade itself as it is
   material.onBeforeRender = (renderer, scene, camera, geometry, { material: { uniforms } }) => {
-    if (uniforms.uFade.value === uFade.value) return;
+    if (uniforms.uFade.value === uFade.value && uniforms.uMorph.value === uMorph.value) return;
     uFade.value = uniforms.uFade.value;
+    uMorph.value = uniforms.uMorph.value;
     material.uniformsNeedUpdate = true;
   };
   return material;
@@ -746,6 +838,34 @@ function inherit(heights, { x, y, parent }) {
   for (let j = SEGMENTS; j > 0; j--) hem(0, j);
 }
 
+const LEVEL = { low: 0, high: 0 };
+/** From where to where a tile's mesh reaches, skirt and all, whether in its own shape or its parent's */
+function spanAmong(heights) {
+  let low = Infinity, high = 0;
+  for (let i = 0; i < heights.length; i++) {
+    if (heights[i] < low) low = heights[i];
+    if (heights[i] > high) high = heights[i];
+  }
+  return { low: Math.max(low, -0.0025), high };
+}
+/** The same for what lies under a deeper tile, as far as this one knows */
+function spanWithin({ grid, n, z, x, y }, tile) {
+  const many = 2 ** (tile.z - z), u = tile.x / many - x, v = tile.y / many - y, size = n / many;
+  if (size < 2) {
+    const h = Math.max(0, sample(grid, n, u + 0.5 / many, v + 0.5 / many));
+    return { low: h, high: h };
+  }
+  let low = Infinity, high = 0;
+  const i0 = Math.floor(u * n), j0 = Math.floor(v * n), across = Math.min(Math.ceil(size), n - i0), down = Math.min(Math.ceil(size), n - j0);
+  for (let j = j0; j < j0 + down; j++) {
+    for (let k = j * n + i0; k < j * n + i0 + across; k++) {
+      if (grid[k] < low) low = grid[k];
+      if (grid[k] > high) high = grid[k];
+    }
+  }
+  return { low: Math.max(low, 0), high };
+}
+
 function buildMesh(tile, { positions, heights, slope, n }, shared) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', sentOff(new THREE.BufferAttribute(positions, 3)));
@@ -778,9 +898,9 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
       uHasParent: { value: 0 },
       uQuadrant: { value: new THREE.Vector2((tile.x & 1) / 2, (tile.y & 1) / 2) },
       uCoarse: { value: new THREE.Vector2(tile.z < 8 ? 1 : 0, tile.z < 9 ? 1 : 0) },
-      uMorph: { value: 0 },
+      uMorph: { value: NEVER },
       uFade: { value: 1 },
-      uVeiled: { value: new THREE.Vector2(tile.z < 13 ? 1 : tile.mapped && !cape ? 2 : 0, tile.z < 14 ? 1 : tile.parent?.mapped && !cape ? 2 : 0) },
+      uVeiled: { value: new THREE.Vector2(tile.z < 13 ? (tile.mapped ? 1.25 : 1) : tile.mapped && !cape ? 2 : 0, tile.z < 14 ? 1 : tile.parent?.mapped && !cape ? 2 : 0) },
       uLit: { value: new THREE.Vector4() },
       uStreets: { value: white },
       uStreetWindow: { value: new THREE.Vector3(0, 0, 1) },

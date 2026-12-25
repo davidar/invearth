@@ -176,11 +176,10 @@ async function init() {
   function stand() {
     for (let i = 0; i < 3; i++) view.altitude = hover.alt ?? ground(view.dir) + hover.above;
   }
-  /** Is all the land in view there, give or take two steps of detail? */
-  function isReady() {
+  /** Is all the land in view there, give or take one step of detail? Or two, if it takes long */
+  function isReady(waited) {
     const mapped = terrain.drawn.reduce((sum, tile) => sum + 4 ** -tile.z, 0); // of the world; at first there's none
-    return terrain.isSettled || (mapped > 0.99
-      && terrain.drawn.every((tile) => tile.inView === false || tile.peak <= 0 || tile.distance > tile.size * 0.3));
+    return terrain.isSettled || (mapped > 0.99 && terrain.isSharp(waited < 4000 ? 0.6 : 0.3));
   }
   /** The film is over: stay by the second lighthouse */
   function remain() {
@@ -454,7 +453,7 @@ async function init() {
         fade = 0;
         jump.since ??= performance.now(); // not before the first frame is done: it may have shaders to compile
         const waited = performance.now() - jump.since;
-        if ((waited > 400 && isReady() && (city.isSettled || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; wake(); }
+        if ((waited > 400 && isReady(waited) && ((city.isReady && terrain.isLit) || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; wake(); }
       } else {
         fade *= smoothstep(jump.t, 0, 1.2);
         if (jump.t > 0.6) name('');
@@ -481,7 +480,7 @@ async function init() {
     // Wandering, we come close to steep mountains, and it would show
     terrain.detail = DETAIL[level].detail * (mode === 'film' && level < 2 ? quality : 1);
     terrain.update([view.eye(aspect), ...eyes], dt, offline ? Infinity : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
-    city.update([view.eye(aspect), ...eyes], dt);
+    city.update([view.eye(aspect), ...eyes], dt, Boolean(jump?.dark));
     // Nobody sees these, so leave the graphics card to the loading and draw only a few
     if (jump?.dark) {
       if (unseen++ % 8) return;

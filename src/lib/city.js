@@ -19,7 +19,8 @@ const REACH = [1.6, 3.0, 5.0, 6.0]; // km, by level
 const SKYLINE = [5, 9, 10, 14];     // the tall ones: few, and a city is nothing without them
 const KEEP = [60, 110, 150, 260];   // tiles
 const HIGHEST = 6;          // km over the ground
-const MAX_JOBS = 6;
+const MAX_JOBS = [6, 14];   // the second in the dark, when somebody waits for it
+const BEHIND = 100;         // what's out of view has to wait as if it were so many km further off
 const COUNT = 2 ** ZOOM;
 const OUTLINE = 1;          // only what's tall
 const FULL = 2;
@@ -41,6 +42,8 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   let nextJob = 0;
   let queue = [];
   let waiting = false;  // to ask again for something that failed
+  let most = MAX_JOBS[0];
+  let lacking = 0;      // things in view that haven't come
   let clock = 0;
   let frame = 0;
   let version = 0;
@@ -59,7 +62,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   const absolute = (url) => new URL(url, location.href).href;
 
   function pump() {
-    while (jobs.size < MAX_JOBS && queue.length) {
+    while (jobs.size < most && queue.length) {
       const { tile, probe, detail } = queue.shift();
       const id = nextJob++;
       const post = (job) => workers[id % workers.length].postMessage({ id, ...job });
@@ -176,6 +179,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
     const key = `${z}/${x}/${y}`;
     if (!probes.has(key)) probes.set(key, { z, x, y, state: 'new', bits: 0 });
     const probe = probes.get(key);
+    if (probe.state !== 'ready' && far < BEHIND) lacking++;
     if (probe.state === 'new' && !queue.some((q) => q.probe === probe)) {
       if (performance.now() < (probe.after ?? 0)) waiting = true;
       else queue.push({ probe, far });
@@ -213,12 +217,12 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   const offset = new THREE.Matrix4();
   const spot = new THREE.Vector3();
   const sphere = new THREE.Sphere();
-  function inView(eye, x, y) {
-    const count = 2 ** SKY_PROBE;
+  function inView(eye, zoom, x, y) {
+    const count = 2 ** zoom;
     const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / count)));
     latLonToDirection(lat / DEG, ((x + 0.5) / count) * 360 - 180, spot).multiplyScalar(R).applyMatrix4(eye.matrix);
     bend(spot, eye.k, sphere.center);
-    sphere.radius = ((40030 * Math.cos(lat)) / count) * 0.8;
+    sphere.radius = ((40030 * Math.cos(lat)) / count) * 0.8 + 0.2; // towers stick out
     return eye.frustum.intersectsSphere(sphere);
   }
   return {
@@ -226,13 +230,17 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
     blankChart: new THREE.Mesh(nothing, chartOf({})),
     set level(value) { level = value; },
     get isSettled() { return !jobs.size && !queue.length && !waiting; },
+    /** Is all there that we'd see? */
+    get isReady() { return !lacking; },
 
-    /** Fetch what stands near some eyes: { dir, altitude } */
-    update(eyes, dt) {
+    /** Fetch what stands near some eyes: { dir, altitude }. In a hurry if it's dark until it's there */
+    update(eyes, dt, hurry = false) {
       clock += dt;
-      if (!workers.length || frame++ % 4) return;
+      if (!workers.length || (frame++ % 4 && !hurry)) return;
+      most = MAX_JOBS[hurry ? 1 : 0];
       queue = [];
       waiting = false;
+      lacking = 0;
       const wanted = new Map();
       const want = (x, y, far, detail) => {
         const key = `${x}/${y}`;
@@ -242,20 +250,24 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       for (const eye of eyes) {
         const clearance = eye.altitude - terrain.getHeight(eye.dir, eye.altitude);
         if (clearance > HIGHEST) continue;
-        around(eye, clearance, ZOOM, REACH[level], (x, y, far) => {
+        around(eye, clearance, ZOOM, REACH[level], (x, y, away) => {
+          const far = away + (inView(eye, ZOOM, x, y) ? 0 : BEHIND);
           const bits = probeOf(PROBE, x >> 2, y >> 2, far);
           if (bits & (1 << ((y & 3) * 4 + (x & 3)))) want(x, y, far, FULL);
         });
         if (!SKYLINE[level]) continue;
-        around(eye, clearance, SKY_PROBE, SKYLINE[level], (x, y, far) => {
-          if (far > REACH[level] && !inView(eye, x, y)) return;
-          const bits = probeOf(SKY_PROBE, x, y, far + 2);
-          for (let i = 0; i < 4; i++) if (bits & (1 << i)) want(x * 2 + (i & 1), y * 2 + (i >> 1), far + 2, OUTLINE);
+        around(eye, clearance, SKY_PROBE, SKYLINE[level], (x, y, away) => {
+          const seen = inView(eye, SKY_PROBE, x, y);
+          if (away > REACH[level] && !seen) return;
+          const far = away + 2 + (seen ? 0 : BEHIND);
+          const bits = probeOf(SKY_PROBE, x, y, far);
+          for (let i = 0; i < 4; i++) if (bits & (1 << i)) want(x * 2 + (i & 1), y * 2 + (i >> 1), far, OUTLINE);
         });
       }
       for (const { x, y, far, detail } of wanted.values()) {
         const tile = tileFor(x, y);
         tile.used = frame;
+        if (tile.have < detail && far < BEHIND) lacking++;
         if (tile.asked >= detail) continue;
         if (performance.now() < (tile.after ?? 0)) waiting = true;
         else queue.push({ tile, far, detail });

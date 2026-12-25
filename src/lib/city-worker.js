@@ -2,6 +2,7 @@ import earcut from 'three/src/extras/lib/earcut.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
 import { DEM, loadHeights } from './heights.js';
+import { dry } from './grid.js';
 
 /**
  * Stands the buildings of one map tile on the ground: walls and roofs out of
@@ -113,7 +114,7 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
   };
   const groundAt = (px, py) => {
     if (!relief) return 0;
-    return Math.max(0.8, relief[texel((window.u + (px / extent) * window.size) * extent, (window.v + (py / extent) * window.size) * extent)]);
+    return dry(relief[texel((window.u + (px / extent) * window.size) * extent, (window.v + (py / extent) * window.size) * extent)]);
   };
 
   // ---- which buildings, and what they stand on ----

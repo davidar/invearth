@@ -49,7 +49,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
      around, or a beam sweeping over water would light it too late, and too long
    - Close by, leaves uncover each other all the time. So it knows how far away things were a frame ago
      (`uBefore`: `buffers.lit` is there twice) and only believes what was at the same distance
-   - Birds have a negative distance, and leave -100 in the history's alpha: nothing of them is kept
+   - Birds have a negative distance, and leave -100 in the history's alpha: nothing of them is kept. So nothing
+     else may ever be less than 0 there, not even by rounding, or edges speckle as soon as we stand still
 9. Bloom, eye adaptation (1x1 target; opens wide at night, and by day only where all is dark: in the shade, or
    straight down over woods and sea; it
    also notes the average colour of the picture, a little of which strays everywhere and keeps shade from
@@ -103,13 +104,22 @@ Notes
 
 ## Terrain (lib/terrain.js, lib/tile-worker.js)
 - Mapbox quadtree z3-z18 (z20 on the capes), streamed around the camera and the film's path ahead
-- A tile is replaced only when all 4 children are ready, and children melt out of their parent. So do their
-  shadows (`uFade` in both materials), or ground that is going to be higher shades itself
+- How far off a tile is counts from its own land (`reach()`, `spanOf()`), never from the sea below it. Most of the
+  world lies high up: Mexico City was once drawn as if from two kilometres above its roofs. The shaders melt
+  tiles by the same measure (`crest()`)
+- A tile is replaced only when all 4 children are ready, and children melt out of their parent, or into it the
+  further off they are. So do their shadows (`meltChunk` is in both materials): a rim that would be higher if it
+  were nearer mustn't shade the one that's drawn, or there are black blotches along cliffs
 - The film loads for views 1, 2.5 and 5 s ahead (`look()` in main.js). Below level 2 the later ones only
   load (`wanted`) and nothing's drawn finer for them (`visible`): that took a third of the draw calls
 - A download that fails is tried again, and until then the ground isn't "settled" (`waiting`)
+- In the dark, going somewhere, all there will be is asked for at once (`foresee()`), and what blurs the picture
+  most comes first. What arrives before the tile it's part of waits for that. By night the street lights of
+  tiles two steps up come before anything else (`firstLit`): they serve sixteen each, and look nearly as good
 - What a tile melts out of are its parent's own heights (`inherit()`): each zoom is measured afresh, and in
   steep country they're tens of metres apart
+- The finest tile there is counts as sharp however near it is (`isSharp()`), or close to the ground one would
+  wait in the dark for everything else
 - `stream()` in main.js, which loads the ground for video, must not move the terrain's clock or change what's
   drawn: tiles then never melted but jumped
 - Photographs go to the graphics card as plain pixels, two tiles a frame, and `sentOff()` lets go of
@@ -124,6 +134,8 @@ Notes
   Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
   falls on a cliff in stripes
+- In some countries (western Canada, Alaska, Egypt, Oman, Yemen) they've been blown up from coarser ones, and mountains
+  are all terraces. `iron()` finds out how wide these are by their regular beat, and averages over just as much
 - Heights are measured in the middle of cells, so a tile's rim is half a cell past the last of them:
   `lib/grid.js` goes on there as steeply as before. Clamp them instead and there's a step between tiles
 - `lib/retouch.js` paints over a cloud that lay on the south of Flores when it was photographed
@@ -144,7 +156,14 @@ Notes
   all, the banks come down with it, or the Seine would run in a canyon. What's tidal is decided on a
   shallower tile (`tides()`): one tile alone sees too little of a river, and takes a bridge for a sandbank.
   All of it looks across a tile's edge, or there'd be steps.
-  Slope maps say how much is water, and in the last channel whether that's the sea, or falls (`FALLS`)
+  Slope maps say how much is water, and in the last channel whether that's the sea, a rapid or falls (`FALLS`)
+- Without the map's water (in the film, and from far off) what's below 0.6 m is sea, unless it's warm in the
+  photograph: that's a field, or the Netherlands would be drowned
+- Waves are up to 2.5 m high, so low land is drawn a little higher than they get, and land below the sea as well
+  (`dry()`). What's in a hollow (`HOLLOW`) is higher still, since the sea is told from lakes by its height.
+  Light falls on it all as the data have it
+- Where the map is sure of its water (`uVeiled` above 1.1) the photograph is corrected there: nothing much brighter
+  than the water around, and no glint of that day's sun
 - Every river and lake has the colour it has in the photograph, less the grey of that day's sky, and what's
   white there is rapids (`inland` in `shadeSea()`). By the coasts the photograph's brightness is limited as
   a whole, never colour by colour, or there are contour lines on the water
@@ -187,7 +206,8 @@ Notes
 - `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
   lift us over them (`follow()`). While the world isn't whole its middle is a ceiling (`roof()`), and
   whoever sets the bend outright must call `fit()`: past the middle there's nothing to draw. `src/main.js` - Modes, interface, links. `lib/places.js` - Places
-- Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. It goes dark from
+- Going somewhere (`jump` in main.js) waits in the dark until the land in view is there, and its houses and street
+  lights too, unless they take more than four seconds. It goes dark from
   as bright as the last frame was (`seen`), whatever was fading then. `hover` keeps our height while the
   ground is still changing under us
 - `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
