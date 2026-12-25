@@ -530,7 +530,9 @@ async function init() {
     recent.push(Math.min(ms, 50));
     const mean = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0) / n;
     if (recent.length > 3) pace = clamp(mean(4), 1000 / 60, pace);
-    if (drawing.length >= 12) follow(drawing.sort((a, b) => a - b)[drawing.length >> 1] / (pace * 0.86));
+    // A small card also takes long to put the page together, so leave it more of each frame for that
+    const share = level < 2 ? 0.66 : 0.86;
+    if (drawing.length >= 12) follow(drawing.sort((a, b) => a - b)[drawing.length >> 1] / (pace * share));
     if (recent.length < 40) return;
     const took = mean(40);
     recent.length = 0;
