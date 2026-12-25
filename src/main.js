@@ -192,7 +192,7 @@ async function init() {
   PLACES.forEach((place, i) => {
     const button = document.createElement('button');
     const key = document.createElement('kbd');
-    key.textContent = i + 1;
+    key.textContent = (i + 1) % 10;
     button.append(place.name, key);
     button.onclick = () => { goTo(place); button.blur(); };
     $('places').append(button);
@@ -267,7 +267,7 @@ async function init() {
       return;
     }
     if (e.code === 'Escape' && mode === 'film') leave();
-    else if (/^Digit[1-9]$/.test(e.code)) { if (PLACES[e.code[5] - 1]) goTo(PLACES[e.code[5] - 1]); }
+    else if (/^Digit/.test(e.code)) goTo(PLACES[(Number(e.code[5]) + 9) % 10]);
     else if (mode === 'explore' || 'KeyM KeyV KeyF'.includes(e.code)) act(e.code);
     wake();
   });

@@ -26,7 +26,7 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 | **Q/E** or wheel | Up/down. Keep going up to pass through the middle, and come down on the other side |
 | **B** | Turn the world inside out, or back |
 | **[ ]** | Bend it by hand |
-| **1-9** | Places |
+| **1-9, 0** | Places |
 | **T** / **N** | Run time / put the sun where it is now |
 | **F** | Play the film, or go back to where you left it. Again to start over |
 | **Space** or click | Pause the film. Drag or **Esc** to leave it and look around |

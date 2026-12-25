@@ -40,16 +40,17 @@ export const cityVertex = /* glsl */ `
   out vec3 vRel;
   out vec3 vLocal;
   out vec2 vTile;
-  out vec3 vWall;            // along the wall and up it, metres; how long it is
-  flat out vec3 vWhole;      // whole height, a number of its own, what kind
+  out vec2 vWall;            // along the wall and up it, metres
+  flat out vec4 vWhole;      // whole height, a number of its own, what kind, how long the wall is
   flat out vec3 vPaint;
   void main() {
     float high;
     vRel = stand(high);
     vTile = aAt / 16384.0;
-    vWall = vec3(aWall.x * 0.05, high * 1000.0, aWall.y * 0.05);
-    vWhole = vec3(aTall.z * 0.1, aTall.w / 65535.0, aLook.a);
-    vPaint = pow(aLook.rgb / 255.0, vec3(2.2)) * (vWall.z > 0.0 ? 0.70 : 1.0);
+    vWall = vec2(aWall.x * 0.05, high * 1000.0);
+    // Flat, or the number of windows in a wall changes from one pixel to the next
+    vWhole = vec4(aTall.z * 0.1, aTall.w / 65535.0, aLook.a, aWall.y * 0.05);
+    vPaint = pow(aLook.rgb / 255.0, vec3(2.2)) * (vWhole.w > 0.0 ? 0.70 : 1.0);
     vec3 p = bendPoint((modelMatrix * vec4(vRel, 1.0)).xyz);
     vLocal = p - cameraPosition;
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -96,8 +97,8 @@ export const cityFragment = /* glsl */ `
   in vec3 vRel;
   in vec3 vLocal;
   in vec2 vTile;
-  in vec3 vWall;
-  flat in vec3 vWhole;
+  in vec2 vWall;
+  flat in vec4 vWhole;
   flat in vec3 vPaint;
   layout(location = 0) out vec4 outAlbedo;
   layout(location = 1) out vec4 outNormal;
@@ -122,7 +123,7 @@ export const cityFragment = /* glsl */ `
     vec3 color = vPaint;
     float glow = 0.0, glass = 0.0;
 
-    if (vWall.z < 0.05) {
+    if (vWhole.w < 0.05) {
       // The roof, as photographed: the colour of its middle steadies a picture
       // that was taken a little from the side
       color = mix(texture(uPhoto, vTile).rgb, vPaint, uPlain);
@@ -130,14 +131,14 @@ export const cityFragment = /* glsl */ `
     } else if (kind == 5) {
       // Iron, crossed and crossed again, gilt by its own lamps. From further off
       // the crossings are drawn wider apart, so there's always sky between them
-      float px = max(length(fwidth(vWall.xy)), 0.02);
+      float px = max(length(fwidth(vWall)), 0.02);
       float cell = 6.0 * exp2(max(ceil(log2(px * 11.0 / 6.0)), 0.0)), bar = max(0.40, px * 0.5);
       vec2 d = abs(fract(vec2(vWall.x + vWall.y, vWall.x - vWall.y) / cell) - 0.5) * cell;
-      float side = min(vWall.x, vWall.z - vWall.x), beam = abs(fract(vWall.y / (cell * 2.0)) - 0.5) * cell * 2.0;
+      float side = min(vWall.x, vWhole.w - vWall.x), beam = abs(fract(vWall.y / (cell * 2.0)) - 0.5) * cell * 2.0;
       float strut = min(min(d.x, d.y) * 0.707, min(beam, side * 0.55));
       if (strut > bar) discard;
       vec3 lamp = vPaint.b > vPaint.r ? vec3(0.42, 0.66, 1.0) : sqrt(vPaint / vPaint.r) * vec3(1.0, 0.72, 0.28);
-      float spark = step(0.992, hash(vec3(floor(vWall.xy / max(3.0, px * 1.5)), floor(vWhole.y * 99.0))));
+      float spark = step(0.992, hash(vec3(floor(vWall / max(3.0, px * 1.5)), floor(vWhole.y * 99.0))));
       // Lit from below, floor by floor
       glow = uDark * (0.30 + 0.75 * exp(-mod(vWall.y, 57.6) / 17.0) + 2.5 * spark);
       color = mix(vPaint, lamp, uDark);
@@ -146,15 +147,15 @@ export const cityFragment = /* glsl */ `
       vec2 room = kind == 0 ? vec2(3.6, 2.9) : kind == 1 ? vec2(2.9, 3.0) : kind == 2 ? vec2(2.5, 3.5) : kind == 3 ? vec2(6.0, 3.6) : vec2(1.6, 3.8);
       vec4 pane = kind == 0 ? vec4(0.34, 0.66, 0.34, 0.80) : kind == 1 ? vec4(0.27, 0.73, 0.28, 0.80) : kind == 2 ? vec4(0.20, 0.80, 0.24, 0.84)
         : kind == 3 ? vec4(0.01, 0.99, 0.34, 0.88) : vec4(0.05, 0.95, 0.05, 0.95);
-      float rooms = max(floor(vWall.z / room.x + 0.4), 1.0), floors = max(floor(vWhole.x / room.y + 0.35), 1.0);
-      vec2 c = vec2(vWall.x / vWall.z * rooms, vWall.y / vWhole.x * floors);
+      float rooms = max(floor(vWhole.w / room.x + 0.4), 1.0), floors = max(floor(vWhole.x / room.y + 0.35), 1.0);
+      vec2 c = vec2(vWall.x / vWhole.w * rooms, vWall.y / vWhole.x * floors);
       vec2 w = max(fwidth(c), 1e-4);
       float panes = between(c.x, w.x, pane.x, pane.y) * between(c.y, w.y, pane.z, pane.w);
       if (vWall.y < 0.0 || c.y > floors - 0.02) panes = 0.0;
       // Which of them have someone home. Seen from too far to tell rooms apart,
       // whole blocks of rooms stand in for one
       vec2 far = exp2(max(ceil(log2(w * 1.9)), 0.0));
-      float own = seed * 977.0 + floor(vWall.z * 7.0), storey = floor(c.y / far.y) + 0.5;
+      float own = seed * 977.0 + floor(vWhole.w * 7.0), storey = floor(c.y / far.y) + 0.5;
       // Offices are lit by the hall, homes by the room
       float run = kind < 2 ? 1.0 : 1.0 + floor(6.0 * hash(vec3(storey, own, 4.0)));
       vec3 id = vec3(floor(c.x / max(far.x, run) + hash(vec3(storey, own, 8.0)) * step(1.5, run)) + 0.5, storey, own);
@@ -192,13 +193,13 @@ export const cityFragment = /* glsl */ `
       vec3 light = lamp * shine + color * vec3(1.0, 0.62, 0.30) * street;
       // Streets are deep, and see little of the sky
       color *= mix(0.62, 1.0, smoothstep(0.0, 14.0, vWall.y));
-      float left = vWhole.x - vWall.y, px = max(length(fwidth(vWall.xy)), 0.02);
+      float left = vWhole.x - vWall.y, px = max(length(fwidth(vWall)), 0.02);
       if (vWhole.x > 95.0) {
         // The proudest light up their crowns; the tallest must warn aircraft
         float proud = hash(vec3(seed * 53.0, 11.0, 6.0));
         if (proud < 0.30) light += color * mix(vec3(1.0, 0.80, 0.55), vec3(0.60, 0.80, 1.0), step(0.24, proud)) * uDark * 2.4 * smoothstep(0.84, 0.90, vWall.y / vWhole.x) * exp(-mod(left, 9.0) / 9.0);
         float big = max(0.8, px * 0.9);
-        if (vWhole.x > 150.0 && vWall.z > 9.0 && left < big * 1.4 && vWall.x < big) light = vec3(1.0, 0.03, 0.01) * uDark * (0.3 + 4.0 * smoothstep(0.35, 0.9, sin(uTime * 2.1 + seed * 40.0))) / (1.0 + px * 0.5);
+        if (vWhole.x > 150.0 && vWhole.w > 9.0 && left < big * 1.4 && vWall.x < big) light = vec3(1.0, 0.03, 0.01) * uDark * (0.3 + 4.0 * smoothstep(0.35, 0.9, sin(uTime * 2.1 + seed * 40.0))) / (1.0 + px * 0.5);
       }
       glow = max(light.r, max(light.g, light.b));
       if (glow > 0.004) {
@@ -210,7 +211,7 @@ export const cityFragment = /* glsl */ `
     }
     outAlbedo = vec4(sqrt(clamp(color, 0.0, 1.0)), clamp(glow / 24.0, 0.0, 1.0));
     // 3.7: coated glass. At night only where nobody is in
-    bool coated = kind >= 3 && kind < 5 && vWall.z >= 0.05 && glow < 0.02;
+    bool coated = kind >= 3 && kind < 5 && vWhole.w >= 0.05 && glow < 0.02;
     outNormal = vec4(n, glass > 0.5 && (uDark < 0.5 || coated) ? (kind >= 3 ? 3.7 : 4.0) : 2.0);
     outDist = vec4(length(vLocal));
   }
