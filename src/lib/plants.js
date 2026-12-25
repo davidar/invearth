@@ -175,18 +175,23 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     glslVersion: THREE.GLSL3, vertexShader: mapVertex, fragmentShader: mapFragment, depthTest: false, side: THREE.DoubleSide,
   })));
 
+  /** Is any of a square of ground, so far east and south of us, on a map? */
+  const coverageOf = (map, { x, z, cos, sin }) => (east, south, half) => {
+    const wide = map.reach + half * (Math.abs(cos) + Math.abs(sin));
+    return Math.abs(x - map.at[0] + east * cos - south * sin) < wide && Math.abs(z - map.at[1] + east * sin + south * cos) < wide;
+  };
+
   /** Mark the squares of a map that anything could grow on: 1 for bushes, 2 for grass. And how low and high they are. */
-  function findGrowth(map, { x, z, cos, sin }) {
+  function findGrowth(map, covers, { x, z, cos, sin }) {
     const kinds = new Uint8Array(PATCHES * PATCHES);
     const lows = new Float32Array(PATCHES * PATCHES).fill(Infinity);
     const highs = new Float32Array(PATCHES * PATCHES).fill(-Infinity);
     const scale = PATCHES / (map.reach * 2);
     const to = (v) => THREE.MathUtils.clamp(Math.floor(v * scale), 0, PATCHES - 1);
-    terrain.eachPlot(map.reach, (what, east, south, half, low, high) => {
+    terrain.eachPlot(covers, (what, east, south, half, low, high) => {
       const px = x - map.at[0] + east * cos - south * sin + map.reach;
       const pz = z - map.at[1] + east * sin + south * cos + map.reach;
       const r = half * (Math.abs(cos) + Math.abs(sin));
-      if (px + r < 0 || pz + r < 0 || px - r > map.reach * 2 || pz - r > map.reach * 2) return;
       for (let j = to(pz - r); j <= to(pz + r); j++) {
         for (let i = to(px - r); i <= to(px + r); i++) {
           const k = j * PATCHES + i;
@@ -239,14 +244,15 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
           map.at = want;
           map.version = version;
           mapUniform.value.set(x - want[0], z - want[1], map.reach);
-          terrain.survey(mapUniform, mapVertex, mapFragment, map.reach * 1.5, (scene) => {
+          const covers = coverageOf(map, frame.ground);
+          terrain.survey(mapUniform, mapVertex, mapFragment, covers, (scene) => {
             gpu.renderer.setRenderTarget(map.target);
             gpu.renderer.clear();
             gpu.renderer.render(scene, flat);
           });
           city.survey(mapUniform, frame.matrix, map.reach * 1.5, (scene) => gpu.renderer.render(scene, flat));
           map.view.w = 1;
-          findGrowth(map, frame.ground);
+          findGrowth(map, covers, frame.ground);
         }
       }
       map.view.x = x - map.at[0];

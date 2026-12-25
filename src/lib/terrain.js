@@ -440,12 +440,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     /** Changes whenever the tiles on show do */
     get version() { return version; },
 
-    /** Draw nearby tiles as a map, with other shaders */
-    survey(mapView, vertexShader, fragmentShader, reach, render) {
+    /** Draw the tiles that a map `covers` (east, south, half) on it, with other shaders */
+    survey(mapView, vertexShader, fragmentShader, covers, render) {
       const shown = [];
       for (const tile of drawn) {
-        if (tile.near > reach * 1.5 || !tile.photoSet) continue;
         const { mesh } = tile;
+        const { x, z } = local.setFromMatrixPosition(mesh.matrixWorld);
+        if (!tile.photoSet || !covers(x, z, tile.size / 2)) continue;
         mesh.userData.chart ??= new THREE.ShaderMaterial({
           glslVersion: THREE.GLSL3, vertexShader, fragmentShader, depthTest: false, side: THREE.DoubleSide,
           uniforms: { ...mesh.material.uniforms, uGround: ground.uGround, uWaveShift: ground.uWaveShift, uMapView: mapView },
@@ -466,26 +467,27 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     },
 
     /**
-     * Go over the squares of nearby ground where plants could grow: 1 for
+     * Go over the squares of ground on a map where plants could grow: 1 for
      * bushes, 2 for grass; how far east and south of the camera; half the size;
      * how low and how high it lies
      */
-    eachPlot(reach, visit) {
+    eachPlot(covers, visit) {
       for (const tile of drawn) {
-        if (tile.near > reach * 1.5) continue;
+        const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
+        if (!covers(x, z, tile.size / 2)) continue;
         let from = tile;
         while (!from.photo) from = from.parent;
         const plots = from.plots ?? [3, 0, from.peak];
         const across = Math.sqrt(plots.length / 3);
         const n = across / 2 ** (tile.z - from.z); // of its squares, along our side
         const [i0, j0] = [(tile.x * n) % across, (tile.y * n) % across];
-        const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
         const half = tile.size / n / 2;
         for (let j = 0; j < n; j++) {
           for (let i = 0; i < n; i++) {
             const plot = (Math.floor(j0 + j) * across + Math.floor(i0 + i)) * 3;
             if (!plots[plot]) continue;
-            visit(plots[plot], x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half, plots[plot + 1], plots[plot + 2]);
+            const [east, south] = [x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half];
+            if (covers(east, south, half)) visit(plots[plot], east, south, half, plots[plot + 1], plots[plot + 2]);
           }
         }
       }

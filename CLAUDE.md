@@ -28,7 +28,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 1. Terrain, plants, buildings, birds into a G-buffer: sqrt(albedo), Earth-frame normal + what it
    is, distance. In two depth ranges: one depth buffer can't span a railing and a continent. What
    goes in which is decided by depth, not distance, or the ground has a gap where they meet
-2. Three sun shadow maps in one texture; in the far ones shallower tiles stand in for deep ones
+2. Three sun shadow maps in one texture; in the far ones shallower tiles stand in for deep ones, and
+   nothing is drawn whose shadow falls outside the picture (`falls()`)
 3. The sea: FFT waves (lib/sea.js), a mesh in rings around the camera, its own small buffer
 4. Volumetric clouds near the camera, with their own temporal filter
 5. The sky (or the far side of the world) as a small map, for light and reflections
@@ -52,13 +53,19 @@ Notes
 - Light is linear until `finalFragment`
 - `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land
 - `level` (0 to 2) is how much detail to draw: chosen by timing the title at start-up, lowered if
-  frames run slow, and resolution adapts within it. `?level=` and `?scale=1` pin them. Level 3 is
-  for rendering video and never chosen live, but tables by level need a fourth entry for it
-- Below level 2 the shadow maps take turns, the sea takes a few frames over a new surface when seen
-  from higher up, and targets are half floats. `offline` frames never spread work, so that stills
-  and video always come out the same
-- `use()` compiles every shader before the title shows. Anything drawn later for the first time
-  would make the film falter
+  frames run slow, and resolution adapts within it, by the graphics card's own clock where the
+  browser has one (`follow()`), else by whether frames are late (`guess()`). `?level=` and `?scale=1`
+  pin them. Level 3 is for rendering video and never chosen live, but tables by level need a fourth
+  entry for it
+- **We draw into a corner of our buffers** (`resize()`): they are as large as the window, and how much
+  of them is in use changes from frame to frame. So read what's on screen with `texelFetch()`, or with
+  `within()`, which knows how much that is; never with plain `texture()`
+- The two wide shadow maps take turns, below level 2 all three. There the sea also takes a few frames
+  over a new surface when seen from higher up, and targets are half floats. `offline` frames never
+  spread work, so that stills and video always come out the same
+- `use()` compiles every shader before the title shows, and `rehearse()` draws each of them once.
+  Anything drawn later for the first time would make the film falter, so a new shader needs a mesh
+  that takes part in that
 - Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
   picture), then the small sky map. `openness()` darkens corners. Both cost nothing at level 0
 - In the hollow world a ray that never leaves the air is split at its highest point, or clouds near
@@ -67,6 +74,8 @@ Notes
 ## Terrain (lib/terrain.js, lib/tile-worker.js)
 - Mapbox quadtree z3-z18 (z20 on the capes), streamed around the camera and the film's path ahead
 - A tile is replaced only when all 4 children are ready, and children melt out of their parent
+- Photographs go to the graphics card as plain pixels, two tiles a frame, and `sentOff()` lets go of
+  them and of the meshes once they're there. What stays would have to be cleared away in mid-film
 - Workers decode, and sculpt the two capes from outlines in `lib/sites.js`: the elevation data has
   no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
@@ -143,15 +152,19 @@ Notes
    every point of a mesh it has no bounding sphere for, even one it isn't to cull
 13. **As the world passes through flat** (about 51.8 s) rays run for a million km. Check that moment
    after touching anything that divides by uK
-14. **A first visit waits for every shader to compile.** Functions are written out wherever they're
+14. **NVIDIA's driver stops at firsts**: 10 ms for a new render target, 50 to 150 for a program's first
+   triangle, even if it was compiled and linked long ago. Make and draw everything at the start
+15. **A first visit waits for every shader to compile.** Functions are written out wherever they're
    called and loops of a fixed length unrolled: NVIDIA's compiler once took ten seconds over the composite.
    Call the big ones from one place only, and write loops up to `n * uOne`
-15. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
+16. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
    making a shader cheaper
-16. **Stills don't show everything.** They load only what the view needs. The running film loads for
+17. **Stills don't show everything.** They load only what the view needs. The running film loads for
    the views ahead too, so its tiles split earlier, and seams can show that no still has
-17. **What differs from wall to wall must be `flat`** (city): interpolated, it changes a little across
+18. **What differs from wall to wall must be `flat`** (city): interpolated, it changes a little across
    a wall, and windows flicker
+19. **Every card has its own `sin()`.** A hash made of one gives everybody different rocks. Use
+   `hash1()`, `hash13()`
 
 ## Locations
 - Cape Otway Lighthouse, Victoria: -38.856762, 143.511926. Three flashes every 18 s
