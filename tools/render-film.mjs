@@ -92,7 +92,7 @@ function prepare() {
     let now = null;
     for (let i = 0; i < moments; i++) {
       now = I.seek(Math.max(0, t + ((i + 0.5) / moments - 0.5) * (shutter / fps)));
-      I.frame(1 / fps / moments, { offline: true, blend: [i, moments] });
+      I.frame(1 / fps / moments, { offline: true, blend: [i, moments, shutter / fps / moments] });
     }
     if (!keep) return null;
     const canvas = I.renderer.domElement;

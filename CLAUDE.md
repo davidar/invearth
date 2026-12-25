@@ -54,7 +54,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    also notes the average colour of the picture, a little of which strays everywhere and keeps shade from
    being pitch black), sharpening, motion blur, grade, grain. Things are blurred along their way for half a
    frame, like on film (`uShutter`). In free flight turning doesn't blur (`uTurned`), only what we fly past;
-   in video not at all, as every frame there is made of many moments
+   in video that pass leaves it alone: every frame there is made of many
+   moments, and each is smeared until the next as it's added (`smearFragment`), or grass rushing past would be a comb
 
 Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
@@ -156,7 +157,7 @@ Notes
 
 ## Towns
 - `lib/mvt.js` decodes Mapbox vector tiles. `lib/streets.js` draws their roads as maps of street
-  light, which the terrain packs into the G-buffer's alpha: sodium in the lower half, white above
+  light, which the terrain packs into the G-buffer's alpha: sodium in the lower half, white above.
   From orbit great roads outshine the others (`FROM_ORBIT`), and what's between them glitters where the
   photograph is grey (`homes` in composite.js): parks, creeks and fields are dark
 - `lib/city.js`, `lib/city-worker.js` - Buildings, in full nearby and as a skyline further off.

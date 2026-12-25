@@ -540,6 +540,60 @@ export const exposureFragment = /* glsl */ `
   }
 `;
 
+/**
+ * One of the moments that a frame of video is made of, smeared along its way to the next:
+ * sixteen sharp ones would make a comb of whatever rushes past us
+ */
+export const smearFragment = /* glsl */ `
+  ${viewChunk}
+  uniform sampler2D uInput;
+  uniform sampler2D uCurrent;    // for how far away things are
+  uniform float uWeight;
+  uniform float uShutter;        // how far it is to the next moment, next to the way from the last one to this
+  uniform float uAlt;
+  uniform mat4 uPrevRigid;
+  uniform mat3 uPrevCamRot;
+  uniform float uPrevAlt;
+  uniform vec2 uPrevTan;
+  out vec4 outColor;
+
+  float far(ivec2 at) { return abs(texelFetch(uCurrent, clamp(at, ivec2(0), ivec2(uResolution) - 1), 0).a); }
+
+  void main() {
+    ivec2 ip = ivec2(gl_FragCoord.xy);
+    vec4 here = texelFetch(uInput, ip, 0);
+    float t = far(ip);
+    vec3 ro = vec3(0.0, uAlt, 0.0), rd = viewRay(vUv + uJitter * 0.5);
+    // How many pixels something at this place moves, if it's so far away
+    #define moves(d, way) { vec3 v = transpose(uPrevCamRot) * ((uPrevRigid * vec4(ro + rd * (d), 1.0)).xyz - vec3(0.0, uPrevAlt, 0.0)); way = v.z < 0.0 ? (vUv - (v.xy / (-v.z * uPrevTan) * 0.5 + 0.5)) * uShutter * uResolution : vec2(0.0); }
+    vec2 own, way, close;
+    moves(t, own)
+    moves(0.003, close)
+    // Does anything pass in front of us here? What's near moves most, and all of it the same way
+    float near = t;
+    vec2 along = close / max(length(close), 1e-4);
+    for (int i = 0; i < 14; i++) {
+      float o = exp2(float(i / 2) * 0.9) * (i % 2 == 0 ? 1.0 : -1.0), d = far(ip + ivec2(round(along * o)));
+      if (d >= near) continue;
+      moves(d, way)
+      if (length(way) * 0.5 + 0.5 > abs(o)) near = d;
+    }
+    moves(near, way)
+    float span = length(way), n = clamp(ceil(span), 1.0, 40.0), j = dither();
+    vec3 sum = vec3(0.0);
+    for (float i = 0.0; i < n; i++) {
+      float o = (i + j) / n - 0.5;
+      ivec2 at = clamp(ivec2(gl_FragCoord.xy + way * o), ivec2(0), ivec2(uResolution) - 1);
+      float d = min(far(at), t);
+      vec2 its = own;
+      if (d < t) moves(d, its)
+      // It's here for as long as the nearer of the two takes to get out of the way
+      sum += abs(o) * span <= length(its) * 0.5 + 0.5 ? texelFetch(uInput, at, 0).rgb : here.rgb;
+    }
+    outColor = vec4(sum / n, here.a) * uWeight;
+  }
+`;
+
 export const finalFragment = /* glsl */ `
   ${viewChunk}
   uniform sampler2D uInput;

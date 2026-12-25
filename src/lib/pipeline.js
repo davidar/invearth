@@ -8,7 +8,7 @@ import { createWind } from './wind.js';
 import { createLighthouses } from './lighthouses.js';
 import { createTraffic } from './traffic.js';
 import {
-  cloudFragment, cloudFilterFragment, taaFragment, downsampleFragment, upsampleFragment, exposureFragment, finalFragment,
+  cloudFragment, cloudFilterFragment, taaFragment, downsampleFragment, upsampleFragment, exposureFragment, smearFragment, finalFragment,
 } from '../shaders/passes.js';
 import { compositeFragment } from '../shaders/composite.js';
 
@@ -126,8 +126,7 @@ export function createPipeline(renderer, maps, level = 2) {
   });
 
   // Several moments blended into one, for rendering video
-  const add = pass('uniform sampler2D uInput; uniform float uWeight; out vec4 outColor; void main() { outColor = texelFetch(uInput, ivec2(gl_FragCoord.xy), 0) * uWeight; }',
-    { uInput: u(null), uWeight: u(1) });
+  const add = pass(smearFragment, { ...shared, ...past, uInput: u(null), uWeight: u(1), uCurrent: u(null), uShutter: u(0) });
   add.blending = THREE.CustomBlending;
   add.blendSrc = add.blendDst = THREE.OneFactor;
   add.transparent = true;
@@ -517,21 +516,23 @@ export function createPipeline(renderer, maps, level = 2) {
     last?.picture.dispose();
     last?.lit.dispose();
     last = null;
-    const afresh = past.uReset.value === 1;
+    const afresh = past.uReset.value === 1, since = previous ? time - previous.time : 0;
     adapt ||= afresh;
     past.uReset.value = 0;
     previous = {
-      dir: view.dir.clone(), rotation: rotation.clone(), camRot: shared.uCamRot.value.clone(),
+      time, dir: view.dir.clone(), rotation: rotation.clone(), camRot: shared.uCamRot.value.clone(),
       alt: view.altitude, k, tan: shared.uTan.value.clone(),
       size: shared.uResolution.value.clone(), cloudSize: shared.uCloudSize.value.clone(),
     };
 
     let seen = write;
     if (blend) {
-      const [i, n] = blend;
+      const [i, n, apart = since] = blend;
       if (!buffers.sum) buffers.all.push(buffers.sum = target(width, height));
       add.uniforms.uInput.value = seen.texture;
       add.uniforms.uWeight.value = 1 / n;
+      add.uniforms.uCurrent.value = lit.texture;
+      add.uniforms.uShutter.value = afresh || since <= 0 ? 0 : Math.min(apart / since, 1);
       renderer.setRenderTarget(buffers.sum);
       renderer.setClearColor(0x000000, 0);
       if (i === 0) renderer.clear();
@@ -583,7 +584,7 @@ export function createPipeline(renderer, maps, level = 2) {
     fu.uNight.value = 1 - smoothstep(day, 0.8, 1);
     fu.uAspect.value = aspect;
     fu.uCurrent.value = lit.texture;
-    fu.uShutter.value = afresh || blend ? 0 : 0.5;     // for video there are many moments in a frame already
+    fu.uShutter.value = afresh || blend ? 0 : 0.5;     // in video every moment has been smeared already
     fu.uTurned.value = (filming ? past.uPrevCamRot : shared.uCamRot).value;
     renderer.setRenderTarget(null);
     renderer.setViewport(0, 0, outWidth, outHeight);
