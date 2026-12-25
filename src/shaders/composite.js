@@ -445,22 +445,25 @@ export const compositeFragment = /* glsl */ `
     return smoothstep(-soft, soft, over - 0.20 * (1.0 - strings) * (1.0 - thick)) * mix(0.34, 1.0, thick) * min(amount * 2.0, 1.0);
   }
 
-  // Churned water behind ships: a white lane, and the two arms of the wake
-  float wakes(vec2 at) {
-    float foam = 0.0;
+  // Churned water behind ships: a white lane, and the two arms of the wake. And, long after
+  // that, a lane where the waves lie down (y)
+  vec2 wakes(vec2 at) {
+    float foam = 0.0, slick = 0.0;
     for (int i = 0; i < 5; i++) {
       vec2 d = at - (uGround.xy + uShip[i].xy);
       vec2 size = uShipSize[i];
       float back = -dot(d, uShip[i].zw), side = abs(d.x * uShip[i].w - d.y * uShip[i].z);
       float len = size.x, behind = back + len * 0.5;
-      if (behind < 0.0 || behind > len * 16.0 || side > 0.4 * behind + len) continue;
+      if (behind < 0.0 || behind > len * 26.0 || side > 0.4 * behind + len) continue;
       float breakup = textureLod(uNoise, vec3(at.x, uTime * 0.004, at.y) / 0.09, 0.0).g;
       float lane = len * 0.07 + behind * 0.018;
-      foam += exp(-side * side / (lane * lane)) * exp(-behind / (len * 6.0)) * smoothstep(0.5, 1.0, behind / len) * 0.95;
+      float within = exp(-side * side / (lane * lane)) * smoothstep(0.5, 1.0, behind / len);
+      foam += within * exp(-behind / (len * 8.0)) * (0.95 + 0.35 * breakup);
+      slick += within * (1.0 - smoothstep(8.0, 26.0, behind / len)) * (0.6 + 0.6 * breakup);
       float arm = (side - 0.30 * behind - len * 0.02) / (len * 0.03 + behind * 0.035);
       foam += exp(-arm * arm) * exp(-behind / (len * 2.6)) * (0.25 + 0.9 * breakup) * 0.6;
     }
-    return min(foam, 1.0);
+    return min(vec2(foam, slick), 1.0);
   }
 
   vec3 cityLights(Place g, vec3 albedo, float px, float street);
@@ -535,6 +538,9 @@ export const compositeFragment = /* glsl */ `
     w.slope *= mix(1.0, 0.42, harbour);
     w.rough *= mix(1.0, 0.24, harbour);
     w.foam *= 1.0 - harbour;
+    vec2 wake = px < 0.02 ? wakes(uGround.xy + at) * (1.0 - smoothstep(0.006, 0.02, px)) : vec2(0.0);
+    w.slope *= 1.0 - 0.75 * wake.y;
+    w.rough *= 1.0 - 0.6 * wake.y;
 
     // Local axes: ground x, up, ground z
     vec2 slope = fromGround(w.slope);
@@ -619,11 +625,12 @@ export const compositeFragment = /* glsl */ `
       surf = surf * (0.52 + 0.62 * roller) + (1.0 - smoothstep(0.0, 1.2 + 1.5 * roller, depth + ragged * 1.6 - 0.4)) * (0.30 + 0.35 * ragged)
         * (1.0 - smoothstep(0.015, 0.07, px));
     }
-    if (uSeaOn > 0.5) surf += wakes(uGround.xy + at);
+    surf += wake.x;
     float amount = clamp(w.foam * 1.1 * calm + surf, 0.0, 1.0);
     if (amount > 0.01) {
       float detail = 1.0 - smoothstep(0.0025, 0.012, px);
-      float cover = mix(amount * amount * 0.68, lace(at, amount, px), detail);
+      // The powers make both cover the same share of the water
+      float cover = mix(0.70 * amount * amount * amount, detail > 0.0 ? lace(at, pow(amount, 0.65), px) : 0.0, detail);
       // Fresh foam is white; as it thins, the water shows through
       vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g)));
       vec3 foam = white / PI * direct * max(dot(normalize(n + g.up), L), 0.0) + white * dome;
