@@ -439,7 +439,7 @@ export const upsampleFragment = /* glsl */ `
   }
 `;
 
-/** 1x1: exposure that adapts like an eye, but only part of the way */
+/** 1x1: exposure that adapts like an eye, but only part of the way. gba: the picture's average */
 export const exposureFragment = /* glsl */ `
   ${partChunk}
   uniform sampler2D uInput;
@@ -453,9 +453,12 @@ export const exposureFragment = /* glsl */ `
   out vec4 outColor;
   void main() {
     float sum = 0.0, busy = 0.0;
+    vec3 all = vec3(0.0);
     for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
       vec2 uv = (vec2(x, y) + 0.5) / 8.0;
-      float light = dot(within(uInput, uv, uSize).rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 color = within(uInput, uv, uSize).rgb;
+      float light = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      all += color / (64.0 * max(light / 3.0, 1.0));   // not too much of the sun
       sum += log(light + 0.004);
       busy += min(light, 1.5) / 64.0;
     }
@@ -464,8 +467,8 @@ export const exposureFragment = /* glsl */ `
     // Street lights keep eyes from opening wide, however dark it is between them
     float town = smoothstep(0.08, 0.45, pow(textureLod(uNightMap, uHere, 1.0).r, 2.2));
     want *= mix(1.0, mix(0.40, 0.33, town), uTown * max(smoothstep(0.05, 0.28, busy), town));
-    float old = texelFetch(uPrevious, ivec2(0), 0).r;
-    outColor = vec4(old > 0.0 ? mix(old, want, uRate) : want);
+    vec4 old = texelFetch(uPrevious, ivec2(0), 0), now = vec4(want, all);
+    outColor = old.r > 0.0 ? mix(old, now, uRate) : now;
   }
 `;
 
@@ -500,7 +503,8 @@ export const finalFragment = /* glsl */ `
   vec3 tame(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
 
   void main() {
-    float exposure = texelFetch(uExposure, ivec2(0), 0).r;
+    vec4 whole = texelFetch(uExposure, ivec2(0), 0);
+    float exposure = whole.r;
     // Sharpen, as far as each spot can bear without ringing (after AMD's RCAS)
     vec2 px = 1.0 / uSize;
     vec4 mid = within(uInput, vUv, uSize);
@@ -513,7 +517,8 @@ export const finalFragment = /* glsl */ `
     c = max((c + lobe * (a + b + d + e)) / (1.0 + 4.0 * lobe), 0.0);
     c = c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 
-    c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055);
+    // In a lens some light goes astray: most of it close by, a little of it anywhere
+    c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055) + whole.gba * exposure * 0.015;
     // By night, dim things lose their colour and lean towards blue
     float grey = dot(c, vec3(0.15, 0.60, 0.25));
     c = mix(c, grey * vec3(0.66, 0.92, 1.55), 0.50 * smoothstep(0.8, 1.6, exposure) * (1.0 - smoothstep(0.01, 0.30, grey)));
