@@ -91,7 +91,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 #pad, #fingers, .upright { display: none; }
 @media (pointer: coarse) {
   :root { --left: env(safe-area-inset-left, 0px); --right: env(safe-area-inset-right, 0px); --low: env(safe-area-inset-bottom, 0px); }
-  .explore.idle #hud * { pointer-events: none; }
+  .explore.idle #hud :not(#pad) { pointer-events: none; }
   #begin button { padding-inline: 24px; }
   #keys, #places kbd, [data-key=KeyH], [data-key=KeyV] { display: none; }
   .upright { display: none; }

@@ -86,6 +86,8 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
     release(e);
   });
   element.addEventListener('pointercancel', (e) => { pressed = null; release(e); });
+  // Or a tap that brings back the buttons would go on to press the one beneath it
+  element.addEventListener('touchend', (e) => { if (e.cancelable) e.preventDefault(); });
   element.addEventListener('wheel', (e) => {
     e.preventDefault();
     climb += THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.002 * over;
@@ -183,6 +185,7 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
       const clearance = Math.max(0.012, view.altitude - getGroundHeight(view.dir));
       const wheel = climb * Math.min(1, dt * 7);
       climb -= wheel;
+      if (Math.abs(climb) < 1e-4) climb = 0; // or we'd count as moving for minutes
       if (!cruise) pace = clearance;
       if (!cruise || velocity.rise || Math.abs(wheel) > 1e-4) cruise = { altitude: view.altitude, clearance };
       // Speed scales with height above ground, so every altitude feels alike
