@@ -188,11 +188,12 @@ export const skyChunk = /* glsl */ `
 
   // By night it's the day on the far side that lights things, once there is one to
   // see: a place an angle away stands at half that angle above the horizon. Most
-  // comes from its near edge, though, so lower down
+  // comes from its near edge, though, so lower down. Before the world has closed,
+  // call it the moon
   vec3 dayside(vec3 up, float mu) {
     vec3 side = uSun - up * mu;
-    float climb = 0.22 * acos(clamp(mu, -1.0, 1.0));
-    return uK > 0.0 ? side * (cos(climb) / max(length(side), 1e-3)) + up * sin(climb) : up;
+    float climb = mix(0.55, 0.22 * acos(clamp(mu, -1.0, 1.0)), smoothstep(0.0, 0.25, uK * R));
+    return side * (cos(climb) / max(length(side), 1e-3)) + up * sin(climb);
   }
 
   // km across a pixel of the cloud map, which is smaller on phones
@@ -202,19 +203,27 @@ export const skyChunk = /* glsl */ `
     return vec2(uv.x + uCloudDrift, uv.y);
   }
 
-  // Lightning: storms flicker, each 200 km cell on its own schedule
-  float lightning(vec3 dir) {
-    vec3 cell = floor(dir * R / 200.0);
-    float slot = floor(uTime * 1.3 + hash13(cell) * 17.0);
-    float strike = step(0.965, hash13(cell + slot * 3.7));
-    float f = fract(uTime * 1.3 + hash13(cell) * 17.0);
-    float flicker = exp(-f * 9.0) * (0.6 + 0.4 * sin(f * 90.0));
-    vec3 c = (cell + 0.5 + 0.5 * (vec3(hash13(cell + slot), hash13(cell - slot), 0.5) - 0.5)) * 200.0;
-    vec3 q = dir * R - normalize(c) * R;
+  // Lightning: storms flicker, each 200 km cell on its own schedule. It's inside the
+  // cloud: what shows is the cloud around it lit up, in the shape of its own lumps
+  float lightning(vec3 dir, float px) {
+    vec3 at = dir * R, cell = floor(at / 200.0);
+    float own = hash13(cell), beat = uTime * 1.3 + own * 17.0;
+    float slot = floor(beat), f = fract(beat);
+    if (hash13(cell + slot * 3.7) < 0.965) return 0.0;
+    vec3 c = normalize(cell + 0.5 + 0.3 * (vec3(hash13(cell + slot), hash13(cell - slot), 0.5) - 0.5));
+    vec3 q = at - c * R;
     float r2 = dot(q, q);
-    if (strike <= 0.0 || r2 > 9000.0) return 0.0;
-    // Only great storms have it: a bright heart, and a glow around it
-    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(normalize(c)), log2(39.2 / cloudMapPixel())).r);
-    return storm * max(flicker, 0.0) * (exp(-r2 / 160.0) + 0.16 * exp(-r2 / 1500.0));
+    if (r2 > 9000.0) return 0.0;
+    // Only great storms have it
+    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(c), log2(39.2 / cloudMapPixel())).r);
+    float lumps = textureLod(uNoise, at / 71.0, log2(max(px * 1.8, 1.0))).g;
+    lumps = 0.6 * lumps + 0.4 * textureLod(uNoise, at / 27.0 + lumps * 0.5, log2(max(px * 4.7, 1.0))).g;
+    lumps = smoothstep(0.34, 0.66, lumps);
+    // Up to four strokes down the same channel
+    float strokes = exp(-f * 16.0) + 0.75 * exp(-abs(f - 0.16) * 26.0) + own * exp(-abs(f - 0.29) * 22.0) + 0.5 * exp(-abs(f - 0.47) * 20.0) * step(own, 0.4);
+    // Nothing of it crosses into the next cell
+    vec3 edge = abs(at / 200.0 - cell - 0.5);
+    float whole = smoothstep(0.5, 0.36, max(edge.x, max(edge.y, edge.z)));
+    return storm * whole * strokes * (0.06 + 0.94 * lumps) * (0.62 * exp(-r2 / 420.0) + 0.26 * exp(-r2 / 2000.0));
   }
 `;

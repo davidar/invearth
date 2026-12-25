@@ -160,7 +160,7 @@ export const compositeFragment = /* glsl */ `
     cover *= far;
     vec3 color = SUN / PI * mix(0.16, 0.66, smoothstep(0.10, 0.78, c))
       * (sunTransmittance(mu, 7.0) * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023) * (0.30 + 1.10 * moonlit));
-    color += vec3(0.7, 0.8, 1.0) * lightning(d) * 2.4 * cover * (1.0 - day);
+    color += vec3(0.7, 0.8, 1.0) * lightning(d, px) * 2.4 * cover * (1.0 - day);
     return vec4(color, cover);
   }
 
@@ -605,8 +605,8 @@ export const compositeFragment = /* glsl */ `
     if (l < 0.006) return real * known;
     vec3 lamp = mix(vec3(1.0, 0.50, 0.16), vec3(1.0, 0.82, 0.55), smoothstep(0.1, 0.8, l));
     // Towns are drawn brighter than life from space, to be seen at all
-    float space = smoothstep(-0.5, 0.85, log2(max(px, 0.01)) / 3.0);
-    float glow = max(l - 0.006, 0.0) * mix(0.9, 9.0, space);
+    float space = smoothstep(0.0, 1.0, log2(max(px, 0.01)) / 3.0);
+    float glow = max(l - 0.006, 0.0) * 0.8 * pow(11.0, space);
     // The map is a blur up close: gather its light into towns and districts
     if (px < 6.0) {
       float n = 0.0, size = 170.0;
@@ -615,6 +615,10 @@ export const compositeFragment = /* glsl */ `
         size *= 0.31;
       }
       glow *= mix(clamp(0.9 + 3.4 * n, 0.06, 4.0), 1.0, smoothstep(0.25, 0.9, l) * 0.55);
+      // The middle outshines the suburbs, and main roads join them up
+      vec2 road = 1.0 - abs(2.0 * vec2(textureLod(uNoise, q / 43.0, log2(max(px * 2.0, 1.0))).a, textureLod(uNoise, q.zxy / 31.0, log2(max(px * 2.7, 1.0))).a) - 1.0);
+      road = smoothstep(0.84, 1.0, road);
+      glow *= mix(1.0, 0.24 + 0.36 * l * l + 0.62 * (road.x + road.y), 1.0 - smoothstep(1.5, 6.0, px));
     }
     // Until we know the streets, scatter lamps by brightness, in villages where
     // there are few of them
@@ -632,6 +636,7 @@ export const compositeFragment = /* glsl */ `
         pts += lit * exp(-dot(f - o, f - o) / (w * w)) * min(1.0, 0.02 / (w * w * w) * 0.12 + 0.35);
         size *= 0.46;
       }
+      close *= 1.0 - smoothstep(0.06, 0.45, px); // too small to tell apart
       glow = mix(glow, glow * 0.4 + pts * (2.0 + 4.0 * l), close);
     }
     // Up close the streets are bright, not the whole town
