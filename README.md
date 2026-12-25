@@ -32,7 +32,7 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 | **F** | Play the film, or go back to where you left it. Again to start over |
 | **Space** or click | Pause the film. Drag or **Esc** to leave it and look around |
 | **L** | Copy a link to exactly what you see |
-| **P** / **V** | Photo / record the film |
+| **P** / **V** | Photo / record the film (**Esc** ends it early) |
 | **M** / **H** | Mute / hide the interface, until you click |
 
 On a touch screen, drag to look around, fly with the pad, and pinch to go up or down.

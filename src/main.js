@@ -64,7 +64,7 @@ async function init() {
   const city = createCity(pipeline.shared, terrain, level, level ? 8 : 4);
   const plants = createPlants(pipeline.gpu, pipeline.shared, terrain, city, level);
   pipeline.use(terrain, [plants, birds, city]);
-  const recorder = createRecorder(canvas, () => body.classList.remove('recording'));
+  const recorder = createRecorder(canvas, [$('caption'), ...$('end').children], () => body.classList.remove('recording'));
   const ground = (dir) => terrain.getHeight(dir, view.altitude);
   const scout = new View(); // looks ahead, to load what we'll see
 
@@ -119,6 +119,7 @@ async function init() {
   function pause(on) {
     paused = on;
     score.pause(on);
+    recorder.pause(on);
     body.classList.toggle('paused', on);
     wake();
   }
@@ -251,8 +252,7 @@ async function init() {
       }
       case 'KeyV':
         playFilm();
-        body.classList.add('recording');
-        recorder.start(score.track);
+        if (recorder.start(score.track)) body.classList.add('recording');
         break;
       default: return false;
     }
@@ -260,7 +260,10 @@ async function init() {
   }
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || mode === 'intro') return;
-    if (recorder.isRecording) return; // don't spoil the take
+    if (recorder.isRecording) { // don't spoil the take
+      if (e.code === 'Escape') { recorder.stop(); leave(); }
+      return;
+    }
     if (e.code === 'Space') {
       if (e.target.closest?.('button')) return;
       e.preventDefault();
@@ -275,7 +278,6 @@ async function init() {
   // Nobody is watching: wait for them
   let waiting = false;
   document.addEventListener('visibilitychange', () => {
-    if (recorder.isRecording) return;
     if (document.hidden && mode === 'explore') score.explore(null);
     if (document.hidden && mode === 'film' && !paused) { waiting = true; pause(true); }
     else if (!document.hidden && waiting) { waiting = false; pause(false); keepAwake(); }
@@ -459,6 +461,7 @@ async function init() {
       });
     }
 
+    recorder.take();
     if (wantPhoto) {
       wantPhoto = false;
       canvas.toBlob((blob) => {
