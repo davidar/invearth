@@ -22,9 +22,6 @@ const body = document.body;
 const params = new URLSearchParams(location.search);
 const FILM_CLOCK = 600; // what it says when the film starts, so that every showing is the same
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.NoToneMapping;
-
 const view = new View();
 let mode = 'intro';    // intro | film | explore
 let filmTime = 0;
@@ -43,16 +40,30 @@ const adaptive = !params.has('scale');
 const DETAIL = [{ detail: 0.62, slack: 1, cache: 220 }, { detail: 0.7, slack: 0.5, cache: 420 }, { detail: 1, slack: 0, cache: 600 }, { detail: 1.35, slack: 0, cache: 900 }];
 const touch = matchMedia('(pointer: coarse)').matches;
 const phone = touch && Math.min(screen.width, screen.height) < 820;
-let level = params.has('level') ? clamp(Math.round(Number(params.get('level'))), 0, 3) : phone ? 0 : 2;   // 3 is for rendering video
+const pinned = /^[0-3]$/.test(params.get('level'));
+let level = pinned ? Number(params.get('level')) : phone ? 0 : 2;   // 3 is for rendering video
 
+function createRenderer() {
+  let made = null;
+  try {
+    made = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  } catch {
+    throw new Error('This browser offers no 3D graphics.');
+  }
+  if (!made.extensions.has('EXT_color_buffer_float')) throw new Error('This needs a newer graphics card.');
+  made.toneMapping = THREE.NoToneMapping;
+  return made;
+}
+
+let failed = false;
 async function init() {
-  if (!renderer.extensions.has('EXT_color_buffer_float')) throw new Error('This needs a newer graphics card.');
-  const score = createScore();
+  const renderer = createRenderer();
+  const score = createScore((on) => { if (mode === 'film' && !isOver() && paused === on) pause(!on); });
   const [clouds, night, marble, mercator] = await Promise.all([
     loadMap(level ? 'earth_clouds.jpg' : 'earth_clouds_small.jpg', renderer, { gray: true }), // phones are short of memory
     loadMap('earth_nightmap.jpg', renderer, { gray: true }),
     loadMap('blue_marble.jpg', renderer),
-    loadMercatorMap((f) => { $('play').textContent = `Loading ${Math.round(f * 100)}%`; }, level > 0),
+    loadMercatorMap((f) => { if (!failed) $('play').textContent = `Loading ${Math.round(f * 100)}%`; }, level > 0),
     // Wait for the music, but not for ever
     Promise.race([score.load(), new Promise((done) => { setTimeout(done, 12000); })]),
   ]);
@@ -106,14 +117,21 @@ async function init() {
     lock?.release();
     lock = mode === 'film' ? await navigator.wakeLock?.request('screen').catch(() => null) : null;
   }
+  /** To go dark for a jump, from as dark as it is already */
+  function dim() {
+    if (isOver() || jump?.dark) return 1;
+    if (jump?.go) return jump.t;
+    return jump ? 0.35 * (1 - smoothstep(jump.t, 0, 1.2)) : 0;
+  }
   function playFilm(from = 0) {
     timelapse = false;
+    bendTo = null;
     mark('KeyT', false);
     name('');
     const show = () => { filmTime = from; setMode('film'); };
     const start = () => { pause(false); score.play(from); };
     // Partway, the ground has to load first
-    if (from) jump = { t: 0, go() { show(); pause(true); score.explore(null); }, then: start };
+    if (from) jump = { t: dim(), go() { show(); pause(true); score.explore(null); }, then: start };
     else { jump = null; show(); start(); }
   }
   function pause(on) {
@@ -121,6 +139,7 @@ async function init() {
     score.pause(on);
     recorder.pause(on);
     body.classList.toggle('paused', on);
+    if (!on) keepAwake(); // or a phone that has been elsewhere meanwhile would dim
     wake();
   }
   const isOver = () => mode === 'film' && filmTime > END;
@@ -135,7 +154,7 @@ async function init() {
     else setMode('explore');
   }
   function goTo(place) {
-    jump = { t: isOver() ? 1 : 0, go() { arrive(place); } };
+    jump = { t: dim(), go() { arrive(place); } };
     name(place.name);
     score.wake();
     if (mode !== 'explore') setMode('explore');
@@ -144,7 +163,7 @@ async function init() {
     view.setLatLon(p.lat, p.lon);
     view.heading = p.heading * DEG;
     view.pitch = p.pitch * DEG;
-    view.roll = 0;
+    view.roll = (p.roll ?? 0) * DEG;
     view.setSun(...p.sun);
     if (p.bend !== undefined) { view.bend = p.bend; bendTo = null; bendChosen = p.bend !== 1; }
     else if (!bendChosen) { view.bend = 1; bendTo = null; }
@@ -200,12 +219,13 @@ async function init() {
     $('places').append(button);
   });
   const slider = $('bend').querySelector('input');
-  slider.addEventListener('input', () => { bendTo = null; bendChosen = true; view.bend = Number(slider.value); });
+  slider.addEventListener('input', () => { bendTo = null; bendChosen = true; view.bend = Number(slider.value); if (controls.fit()) hover = null; });
   slider.addEventListener('pointerup', () => slider.blur()); // the arrow keys are for flying again
   document.querySelectorAll('#buttons button').forEach((button) => {
     button.onclick = () => { act(button.dataset.key); button.blur(); };
   });
   const button = (code) => document.querySelector(`[data-key=${code}]`);
+  button('KeyV').hidden = !recorder.isPossible;
   const mark = (code, on) => button(code).classList.toggle('on', on);
 
   function sunFromDate(date = new Date()) {
@@ -222,16 +242,21 @@ async function init() {
     const sun = directionToLatLon(view.sun);
     const numbers = [lat.toFixed(5), lon.toFixed(5), view.altitude.toPrecision(5), (view.heading / DEG).toFixed(1),
       (view.pitch / DEG).toFixed(1), view.bend.toFixed(3), sun.lat.toFixed(1), sun.lon.toFixed(1)];
+    if (view.roll) numbers.push((view.roll / DEG).toFixed(1)); // near the middle, up may be down
     return `${location.origin}${location.pathname}#${numbers.map(Number).join(',')}`;
   }
   function fromLink() {
     const n = location.hash.slice(1).split(',').map(Number);
-    if (n.length !== 8 || !n.every(Number.isFinite)) return null;
+    if (n.length < 8 || n.length > 9 || !n.every(Number.isFinite)) return null;
     return {
       lat: clamp(n[0], -90, 90), lon: n[1], alt: clamp(n[2], 0.001, 30000), heading: n[3], pitch: clamp(n[4], -89, 89),
-      bend: clamp(n[5], -1, 1), sun: [clamp(n[6], -90, 90), n[7]],
+      bend: clamp(n[5], -1, 1), sun: [clamp(n[6], -90, 90), n[7]], roll: n[8],
     };
   }
+  window.addEventListener('hashchange', () => {
+    const place = fromLink();
+    if (place && !recorder.isRecording) goTo({ ...place, name: '' });
+  });
 
   let wantPhoto = false;
   function act(code) {
@@ -251,6 +276,7 @@ async function init() {
         break;
       }
       case 'KeyV':
+        if (!recorder.isPossible) break;
         playFilm();
         if (recorder.start(score.track)) body.classList.add('recording');
         break;
@@ -280,7 +306,7 @@ async function init() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && mode === 'explore') score.explore(null);
     if (document.hidden && mode === 'film' && !paused) { waiting = true; pause(true); }
-    else if (!document.hidden && waiting) { waiting = false; pause(false); keepAwake(); }
+    else if (!document.hidden && waiting) { waiting = false; pause(false); }
   });
   // Phones take the graphics card away from pages in the background, and all that was on it is lost
   canvas.addEventListener('webglcontextrestored', () => {
@@ -322,7 +348,9 @@ async function init() {
       const minutes = Math.floor((((lon - directionToLatLon(view.sun).lon) / 15 + 36) % 24) * 60);
       here = placeAt(view.dir, view.altitude);
       write('here', here[0].toUpperCase() + here.slice(1), true);
-      write('height', `${far(view.altitude)} up, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} by the sun`);
+      // Not counting how much taller than life the land here is drawn
+      const height = view.altitude - ground(view.dir) + terrain.getHeight(view.dir, 0);
+      write('height', `${far(height)} up, ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')} by the sun`);
       write('position', `${Math.abs(lat).toFixed(2)}° ${lat < 0 ? 'S' : 'N'}, ${Math.abs(lon).toFixed(2)}° ${lon < 0 ? 'W' : 'E'}`);
     },
     () => {
@@ -401,7 +429,7 @@ async function init() {
       velocity = controls.update(dt);
       if (velocity.bend) { bendTo = null; bendChosen = true; }
       const moving = velocity.ahead || velocity.across || velocity.rise;
-      if (moving) hover = null;
+      if (moving || velocity.pressed) hover = null;
       if (bendTo !== null) {
         const rate = dt * (0.12 + 0.5 * (1 - Math.abs(view.bend)));
         view.bend += clamp(bendTo - view.bend, -rate, rate);
@@ -469,7 +497,7 @@ async function init() {
         a.href = URL.createObjectURL(blob);
         a.download = `inverted-earth-${Date.now()}.png`;
         a.click();
-        URL.revokeObjectURL(a.href);
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       });
     }
   }
@@ -547,7 +575,7 @@ async function init() {
   function coarsen() {
     late = slow = calm = 0;
     before = null;
-    if (level > 0) setLevel(level - 1);
+    if (level > 0 && !pinned) setLevel(level - 1);
   }
 
   /** Given how much of the time it has the card needs, a few times a second */
@@ -598,7 +626,7 @@ async function init() {
   let speed = null;
   if (adaptive && !params.has('manual')) {
     speed = benchmark();
-    if (!params.has('level') && level === 2 && speed > 3.5) setLevel(speed > 11 ? 0 : 1);
+    if (!pinned && level === 2 && speed > 3.5) setLevel(speed > 11 ? 0 : 1);
     // Big screens on small chips would take the film's first seconds to get used to
     const pixels = window.innerWidth * window.innerHeight * Math.min(window.devicePixelRatio, 2) ** 2;
     if (level < 2) quality = clamp(Math.sqrt(12e6 / (speed * pixels)), 0.5, 1);
@@ -636,7 +664,9 @@ async function init() {
       setQuality,
     };
   } else {
-    renderer.setAnimationLoop(loop);
+    // If one frame should fail, there's still the next: so ask for that first
+    const again = () => { requestAnimationFrame(again); loop(); };
+    requestAnimationFrame(again);
     if (import.meta.env.DEV) {
       window.invearth = {
         THREE, view, terrain, pipeline, renderer, score, goTo, playFilm, PLACES,
@@ -658,6 +688,7 @@ async function init() {
 }
 
 init().catch((error) => {
+  failed = true;
   console.error('Failed to start:', error);
   $('play').textContent = error.message;
   body.classList.remove('loading');

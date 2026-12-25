@@ -94,7 +94,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   .explore.idle #hud :not(#pad) { pointer-events: none; }
   #begin button { padding-inline: 24px; }
   #keys, #places kbd, [data-key=KeyH], [data-key=KeyV] { display: none; }
-  .upright { display: none; }
   #fingers { display: block; opacity: 0.8; text-align: center; text-wrap: balance; }
   #where { left: calc(20px + var(--left)); top: 16px; }
   #where h2 { font-size: 25px; }

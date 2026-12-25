@@ -197,7 +197,7 @@ export const skyChunk = /* glsl */ `
     float airmass = 1.0 / (m + 0.05 * exp(-12.0 * m));
     vec3 depth = BETA_R * H_R * exp(-h / H_R) + BETA_M * 1.1 * H_M * exp(-h / H_M);
     // Ozone, high above, takes the green out of a low sun: hence rose and violet
-    float slant = (1.0 + smoothstep(0.02, -0.12, mu)) / (m + 0.088 * exp(-7.0 * m));
+    float slant = (2.0 - smoothstep(-0.12, 0.02, mu)) / (m + 0.088 * exp(-7.0 * m));
     return exp(-depth * airmass - OZONE * slant) * dayAmount(mu);
   }
 
@@ -250,7 +250,7 @@ export const skyChunk = /* glsl */ `
     float strokes = exp(-f * 16.0) + 0.75 * exp(-abs(f - 0.16) * 26.0) + own * exp(-abs(f - 0.29) * 22.0) + 0.5 * exp(-abs(f - 0.47) * 20.0) * step(own, 0.4);
     // Nothing of it crosses into the next cell
     vec3 edge = abs(at / 200.0 - cell - 0.5);
-    float whole = smoothstep(0.5, 0.36, max(edge.x, max(edge.y, edge.z)));
+    float whole = 1.0 - smoothstep(0.36, 0.5, max(edge.x, max(edge.y, edge.z)));
     return storm * whole * strokes * (0.06 + 0.94 * lumps) * (0.62 * exp(-r2 / 420.0) + 0.26 * exp(-r2 / 2000.0));
   }
 `;

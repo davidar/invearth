@@ -7,7 +7,8 @@ const BASE = import.meta.env.BASE_URL;
 const OVERLAP = 6;     // seconds for which each round of a loop overlaps the next
 const LOOPS = ['day', 'night', 'wind', 'surf'];
 
-export function createScore() {
+/** @param onTurn told when something other than us stops the film's score, or starts it again */
+export function createScore(onTurn = () => {}) {
   const film = new Audio();
   const kind = film.canPlayType('audio/ogg; codecs=opus') ? 'ogg' : 'm4a';
   const get = (name) => fetch(`${BASE}audio/${name}.${kind}`).then((r) => {
@@ -21,7 +22,10 @@ export function createScore() {
   let out = null;
   let filmLevel = null;
   let loops = null;
+  let fetching = false;
+  let after = 0;         // when to try that again
   let mixed = 0;
+  let tap = null;
 
   const fade = (param, value, seconds) => {
     const t = context.currentTime;
@@ -30,15 +34,30 @@ export function createScore() {
   };
 
   async function loadLoops() {
-    loops = {};
-    await Promise.all(LOOPS.map(async (name) => {
-      const buffer = await context.decodeAudioData(await (await get(name)).arrayBuffer());
-      const level = context.createGain();
-      level.gain.value = 0;
-      level.connect(out);
-      loops[name] = { buffer, level, next: 0 };
-    })).catch((error) => console.warn('No sound for exploring:', error.message));
+    if (fetching || performance.now() < after) return;
+    fetching = true;
+    try {
+      const made = await Promise.all(LOOPS.map(async (name) => {
+        const buffer = await context.decodeAudioData(await (await get(name)).arrayBuffer());
+        const level = context.createGain();
+        level.gain.value = 0;
+        level.connect(out);
+        return [name, { buffer, level, next: 0 }];
+      }));
+      loops = Object.fromEntries(made);
+    } catch (error) {
+      console.warn('No sound for exploring:', error.message);
+      after = performance.now() + 20000;
+    }
+    fetching = false;
   }
+
+  // A headset, a key for the media or a phone call can stop the sound without us. Then the picture has
+  // to stop too, as it keeps time with it. (We hear of our own doing here as well: that's no news)
+  film.addEventListener('pause', () => { if (playing && film.paused && !film.ended) onTurn(false); });
+  film.addEventListener('play', () => { if (playing && !film.paused) onTurn(true); });
+  /** Being paused before it has quite begun isn't a failure */
+  const start = () => film.play().catch((error) => { if (error.name !== 'AbortError') playing = false; });
 
   return {
     /** Fetch the film's score whole, so that it can't stall halfway */
@@ -60,23 +79,25 @@ export function createScore() {
         out.connect(context.destination);
         filmLevel = context.createGain();
         context.createMediaElementSource(film).connect(filmLevel).connect(out);
+        context.addEventListener('statechange', () => { if (playing && context.state !== 'running') onTurn(false); });
       }
       context.resume();
     },
 
     play(from = 0) {
       this.wake();
+      this.explore(null);
       if (!ready) return;
       film.currentTime = from;
       fade(filmLevel.gain, 1, 0.05);
       playing = true;
-      film.play().catch(() => { playing = false; });
-      this.explore(null);
+      start();
     },
     pause(on) {
       if (!playing) return;
-      if (on) film.pause();
-      else film.play().catch(() => { playing = false; });
+      if (on) { film.pause(); return; }
+      context.resume();
+      start();
     },
     stop() {
       if (!playing) return;
@@ -121,8 +142,7 @@ export function createScore() {
     /** The sound as a track, for recording alongside the picture */
     get track() {
       if (!context) return null;
-      const tap = context.createMediaStreamDestination();
-      out.connect(tap);
+      if (!tap) out.connect(tap = context.createMediaStreamDestination());
       return tap.stream.getAudioTracks()[0];
     },
   };

@@ -97,7 +97,6 @@ export const propFragment = /* glsl */ `
       // Splashed and mossy at the foot
       color *= mix(vec3(0.72, 0.73, 0.62), vec3(1.0), smoothstep(-0.1, 0.9, vAt.y + weather * 0.4));
     } else if (made == 2) {
-      float ribs = along;
       relief = 0.012 * sin((abs(n.x) > abs(n.z) ? vAt.z : vAt.x) * 41.0);
       color *= 0.80 + 0.35 * weather;
       color = mix(color, vec3(0.24, 0.12, 0.06), smoothstep(0.62, 0.9, noise(vAt * vec3(1.7, 0.6, 1.7) + 7.0)) * 0.45);

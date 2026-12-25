@@ -50,9 +50,6 @@ function energy(kx, kz) {
 
 export function createSea(gpu, shared, level) {
   const { u, pass, draw } = gpu;
-  const RINGS = [260, 400, 560, 900][level];
-  const SECTORS = [240, 360, 480, 720][level];
-  const GROWTH = 1.0155 ** (560 / RINGS);
 
   // ---- amplitudes at the start of time ----
   const start = new Float32Array(WAVE_N * WAVE_N * 4 * PATCHES.length);
@@ -97,6 +94,7 @@ export function createSea(gpu, shared, level) {
     count: 2, type: level < 2 ? HalfFloatType : FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
   });
   let [read, write] = [plane(), plane()];
+  let done = 0;   // steps of the next surface
   const spectrum = pass(spectrumFragment, {
     uStart: u(startTexture), uTime: u(0), uPatches: u(new THREE.Vector3(...PATCHES)),
   });
@@ -120,16 +118,6 @@ export function createSea(gpu, shared, level) {
   shared.uSeaOn = u(0);
 
   // ---- the disc ----
-  const points = new Float32Array((RINGS * SECTORS + 1) * 3);
-  for (let r = 0; r < RINGS; r++) {
-    for (let s = 0; s < SECTORS; s++) {
-      const a = (s / SECTORS) * 2 * Math.PI;
-      points.set([Math.cos(a), Math.sin(a), r + 1], (r * SECTORS + s) * 3);
-    }
-  }
-  const center = RINGS * SECTORS;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
   const group = new THREE.Group();
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -138,30 +126,49 @@ export function createSea(gpu, shared, level) {
     side: THREE.DoubleSide,
     uniforms: {
       uK: shared.uK, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uWaveShape: shared.uWaveShape,
-      uReach: u(new THREE.Vector3()), uSwell: u(1),
+      uReach: u(new THREE.Vector3()),
     },
   });
-  const wide = SECTORS / WEDGES;
-  for (let w = 0; w < WEDGES; w++) {
-    const index = [];
-    for (let s = w * wide; s < (w + 1) * wide; s++) index.push(center, s, (s + 1) % SECTORS);
-    for (let r = 0; r < RINGS - 1; r++) {
-      for (let s = w * wide; s < (w + 1) * wide; s++) {
-        const a = r * SECTORS + s;
-        const b = r * SECTORS + ((s + 1) % SECTORS);
-        index.push(a, a + SECTORS, b, b, a + SECTORS, b + SECTORS);
+  let rings = 0;
+  let widening = 1;   // from each ring to the next
+  function lay() {
+    rings = [260, 400, 560, 900][level];
+    widening = 1.0155 ** (560 / rings);
+    const sectors = [240, 360, 480, 720][level];
+    const points = new Float32Array((rings * sectors + 1) * 3);
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < sectors; s++) {
+        const a = (s / sectors) * 2 * Math.PI;
+        points.set([Math.cos(a), Math.sin(a), r + 1], (r * sectors + s) * 3);
       }
     }
-    const part = new THREE.BufferGeometry();
-    part.setAttribute('position', geometry.attributes.position);
-    part.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
-    part.boundingSphere = new THREE.Sphere(); // unused, and three would go over all the points for it
-    const mesh = new THREE.Mesh(part, material);
-    mesh.frustumCulled = false;
-    mesh.matrixAutoUpdate = false;
-    mesh.userData.angle = ((w + 0.5) / WEDGES) * 2 * Math.PI;
-    group.add(mesh);
+    const position = new THREE.BufferAttribute(points, 3);
+    const center = rings * sectors;
+    const wide = sectors / WEDGES;
+    for (const mesh of group.children) mesh.geometry.dispose();
+    group.clear();
+    for (let w = 0; w < WEDGES; w++) {
+      const index = [];
+      for (let s = w * wide; s < (w + 1) * wide; s++) index.push(center, s, (s + 1) % sectors);
+      for (let r = 0; r < rings - 1; r++) {
+        for (let s = w * wide; s < (w + 1) * wide; s++) {
+          const a = r * sectors + s;
+          const b = r * sectors + ((s + 1) % sectors);
+          index.push(a, a + sectors, b, b, a + sectors, b + sectors);
+        }
+      }
+      const part = new THREE.BufferGeometry();
+      part.setAttribute('position', position);
+      part.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
+      part.boundingSphere = new THREE.Sphere(); // unused, and three would go over all the points for it
+      const mesh = new THREE.Mesh(part, material);
+      mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.userData.angle = ((w + 0.5) / WEDGES) * 2 * Math.PI;
+      group.add(mesh);
+    }
   }
+  lay();
 
   // A new surface takes a dozen steps
   let last = null;
@@ -185,7 +192,6 @@ export function createSea(gpu, shared, level) {
       draw(gather, next, i);
     }),
   ];
-  let done = 0;
   function show(which) {
     latest = which;
     [shared.uWaveShape.value, shared.uWaveSlope.value] = surfaces[which].textures;
@@ -193,6 +199,17 @@ export function createSea(gpu, shared, level) {
 
   return {
     group,
+
+    set level(value) {
+      const coarser = value < 2 !== level < 2;
+      level = value;
+      lay();
+      if (!coarser) return;
+      read.dispose();
+      write.dispose();
+      [read, write] = [plane(), plane()];
+      done = 0;
+    },
 
     /** Note where we are on the ground's own map */
     locate(frame) {
@@ -218,15 +235,15 @@ export function createSea(gpu, shared, level) {
       if (!near) return;
 
       const inner = Math.max(Math.min(altitude, clearance * 4) * 0.12, 0.0004);
-      const outer = Math.min(inner * GROWTH ** (RINGS - 1), THREE.MathUtils.clamp(altitude * 90, 5, 14));
-      material.uniforms.uReach.value.set(inner, GROWTH, outer);
+      const outer = Math.min(inner * widening ** (rings - 1), THREE.MathUtils.clamp(altitude * 90, 5, 14));
+      material.uniforms.uReach.value.set(inner, widening, outer);
       // Behind us isn't drawn, unless we're looking at our feet
       const f = frame.forward;
-      const level = Math.hypot(f.x, f.z);
+      const flat = Math.hypot(f.x, f.z);
       const heading = Math.atan2(f.z, f.x);
       const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.hypot(camera.aspect, 1));
-      const all = level < Math.sin(half + 0.12);
-      const spread = all ? Math.PI : Math.asin(Math.min(1, Math.sin(half) / level)) + Math.PI / WEDGES + 0.03;
+      const all = flat < Math.sin(half + 0.12);
+      const spread = all ? Math.PI : Math.asin(Math.min(1, Math.sin(half) / flat)) + Math.PI / WEDGES + 0.03;
       for (const mesh of group.children) {
         const d = Math.abs(((mesh.userData.angle - heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
         mesh.visible = d < spread;

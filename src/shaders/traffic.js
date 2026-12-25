@@ -33,7 +33,7 @@ export const lightVertex = /* glsl */ `
     float along = fract(aHabit.x + uTime * aHabit.y);
     float a = acos(clamp(dot(aFrom, aTo), -1.0, 1.0));
     vec3 dir = normalize((sin((1.0 - along) * a) * aFrom + sin(along * a) * aTo) / sin(a));
-    float h = 10.7 * smoothstep(0.0, 0.03, along) * smoothstep(1.0, 0.97, along) + 0.3;
+    float h = 10.7 * smoothstep(0.0, 0.03, along) * (1.0 - smoothstep(0.97, 1.0, along)) + 0.3;
     // Dark enough down there for lights to show?
     float night = 1.0 - smoothstep(-0.10, 0.02, dot(dir, uSun));
     vec3 l = dir * uFrame;                          // into the local frame

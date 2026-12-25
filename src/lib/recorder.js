@@ -9,6 +9,7 @@ const AWAY = 1e4;   // px
 export function createRecorder(canvas, words, done) {
   const sheet = document.createElement('canvas');
   const ink = sheet.getContext('2d', { alpha: false });
+  const type = window.MediaRecorder && sheet.captureStream && TYPES.find((t) => MediaRecorder.isTypeSupported(t));
   let media = null;
 
   /** Copy an element's text from the page: in the same place, broken into the same lines */
@@ -52,11 +53,11 @@ export function createRecorder(canvas, words, done) {
   }
 
   return {
+    /** Not every browser can */
+    isPossible: Boolean(type),
     get isRecording() { return Boolean(media) && media.state !== 'inactive'; },
 
-    /** False if this browser can't */
     start(sound) {
-      const type = window.MediaRecorder && sheet.captureStream && TYPES.find((t) => MediaRecorder.isTypeSupported(t));
       if (!type || this.isRecording) return false;
       sheet.width = canvas.width & ~1;    // some encoders want even numbers
       sheet.height = canvas.height & ~1;
@@ -65,6 +66,7 @@ export function createRecorder(canvas, words, done) {
       media = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 20e6 });
       media.ondataavailable = ({ data }) => { if (data.size) parts.push(data); };
       media.onstop = () => {
+        stream.getVideoTracks().forEach((track) => track.stop());
         const link = document.createElement('a');
         link.href = URL.createObjectURL(new Blob(parts, { type }));
         link.download = `inverted-earth.${type.slice(6, 10).replace(';', '')}`;

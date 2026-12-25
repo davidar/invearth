@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { MAPBOX_TOKEN, satelliteUrl, loadBitmap } from './mapbox.js';
+import { MAPBOX_TOKEN, satelliteUrl } from './mapbox.js';
+import { loadBitmap } from './photo.js';
 
 const BASE = import.meta.env.BASE_URL;
 

@@ -82,7 +82,7 @@ async function towering(url, tall) {
 
 async function loadPixels(url) {
   const bitmap = await loadBitmap(url).catch((error) => {
-    if (error.status) return null;
+    if (error.status === 404 || error.status === 422) return null; // there is none
     throw error;
   });
   if (!bitmap) return null;

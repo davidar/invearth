@@ -17,7 +17,7 @@ const PERIOD = 44;
 const SIZE = [256, 128];
 const STEPS = 3;
 const EVERY = 4;         // frames; in between nothing moves by more than a fraction of a pixel
-// Where they are on the map: latitude, longitude, how wide in degrees, how fast
+// Where they are when the film begins: latitude, longitude, how wide in degrees, how fast
 const STORMS = [
   [56.5, -71, 7, 1.0], [54.5, -122.5, 5, 0.9], [53, -155, 9, 0.7], [24, -147, 5, 0.7], [37.5, 137.5, 4, 1.3],
   [52, 163, 9, 0.8], [64, 125, 7, 0.5], [67.5, 33, 6, 0.6], [64, -16, 6, 0.5],
@@ -91,6 +91,12 @@ export function createWind(gpu, shared) {
       shared.uStage.value = (time / PERIOD) % 1;
       if (++age < EVERY && !now) return;
       age = 0;
+      // All clouds drift, and they with them
+      const east = (0.05 - shared.uCloudDrift.value) * 360;
+      STORMS.forEach(([lat, lon], i) => {
+        const { x, y, z } = latLonToDirection(lat, lon + east);
+        storms[i].set(x, y, z, storms[i].w);
+      });
       draw(material, map);
     },
   };

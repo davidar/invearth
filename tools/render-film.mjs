@@ -2,7 +2,7 @@
  * Render the film to video. All the ground is loaded for every frame, and each
  * frame is several moments blended, for motion blur and clean edges.
  *
- *   npm run dev
+ *   npm run dev -- --port 5199
  *   chrome --headless=new --use-angle=gl-egl --remote-debugging-port=9333
  *   node tools/score/render.mjs renders/work
  *   node tools/render-film.mjs renders/work renders/film.mp4 [1920x1080] [30]
@@ -13,7 +13,8 @@
  * MBPS how big the result is. FROM and TO, in seconds, render just a stretch.
  *
  * It works in short stretches kept in the work folder. Run it again after an
- * interruption and it goes on where it stopped; delete them to start afresh.
+ * interruption and it goes on where it stopped; delete them to start afresh,
+ * as after any change to the code: it can't tell that they're out of date.
  */
 import { createRequire } from 'module';
 import { spawn } from 'child_process';
@@ -46,6 +47,7 @@ const browser = await chromium.connectOverCDP(CDP);
 async function open() {
   const page = await browser.newPage({ viewport: { width, height } });
   page.on('pageerror', (e) => console.log('page error:', e.message));
+  page.on('console', (m) => { if (/^(Tile|Town|Gave up)/.test(m.text())) console.log(m.text()); }); // other messages may have the token in them
   await page.goto(`${at}?manual&scale=1&level=${LEVEL}`);
   await page.waitForFunction(() => window.invearth, null, { timeout: 60000 });
   await page.evaluate(() => document.fonts.ready);
@@ -65,10 +67,12 @@ function prepare() {
 
   async function load(t) {
     I.seek(t);
-    for (let i = 0, ready = 0; ready < 2 && i < 3000; i++) {
+    let ready = 0;
+    for (const end = performance.now() + 60000; ready < 2 && performance.now() < end;) {
       ready = I.stream(t + 0.4, t + 1) ? ready + 1 : 0;
       if (!ready) await wait(4);
     }
+    if (ready < 2) console.warn(`Gave up waiting for the ground at ${t.toFixed(2)} s: it won't be as sharp as it should`);
   }
   function write(text, alpha, size, x, y, { shadow = true, font = serif } = {}) {
     if (alpha <= 0) return;
@@ -122,7 +126,7 @@ const to = Math.min(duration, Number(process.env.TO ?? duration));
 const stretches = [];
 for (let a = from; a < to - 1e-6; a += STRETCH) {
   const b = Math.min(to, a + STRETCH);
-  stretches.push({ a, b, file: path.join(work, `film-${size}-${rate}-${String(a).padStart(3, '0')}.mkv`) });
+  stretches.push({ a, b, file: path.join(work, `film-${size}-${rate}-level${LEVEL}-${MOMENTS}-${String(a).padStart(3, '0')}.mkv`) });
 }
 const queue = stretches.filter(({ file }) => !existsSync(file));
 const total = queue.reduce((sum, { a, b }) => sum + b - a, 0);

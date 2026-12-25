@@ -46,7 +46,7 @@ export const spectrumFragment = /* glsl */ `
   }
 `;
 
-/** One radix-4 step of the transform, along x or y, four patches abreast */
+/** One radix-4 step of the transform, along x or y, three patches abreast */
 export const fftFragment = /* glsl */ `
   ${complexChunk}
   uniform highp sampler2D uA;
@@ -118,7 +118,6 @@ export const seaVertex = /* glsl */ `
   ${wavesChunk}
   uniform highp sampler2DArray uWaveShape;
   uniform vec3 uReach;     // inner radius, growth per ring, outer radius; km
-  uniform float uSwell;
   out vec4 vSea;           // sideways drift in ground axes (m), height (m), arc
   out vec3 vLocal;
   void main() {
@@ -131,7 +130,7 @@ export const seaVertex = /* glsl */ `
       float lod = log2(max(spacing * WAVE_SCALE[i] * ${(WAVE_N / 1000).toFixed(3)}, 1.0));
       d += textureLod(uWaveShape, vec3(uWaveShift[i] + g * WAVE_SCALE[i], float(i)), lod).xyz;
     }
-    d *= uSwell * (1.0 - smoothstep(0.55, 0.95, r / uReach.z));
+    d *= 1.0 - smoothstep(0.55, 0.95, r / uReach.z);
     vec3 p = bendArc(arc + fromGround(d.xz) * 0.001, d.y * 0.001);
     vSea = vec4(d.xz, d.y, r);
     vLocal = p - cameraPosition;

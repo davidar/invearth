@@ -205,7 +205,7 @@ function basis(forward, up, target = new THREE.Quaternion()) {
 }
 
 /** Compass heading and pitch from a view to the lantern of a lighthouse */
-export function bearingTo(site, view, height = site.ground + site.light.height) {
+function bearingTo(site, view, height = site.ground + site.light.height) {
   const q = latLonToDirection(site.lat, site.lon).multiplyScalar(R + height / 1000)
     .applyMatrix4(frameAt(view.dir).transpose());
   q.y -= R;
@@ -300,7 +300,6 @@ export function sampleFilm(time, view) {
 
   const line = CAPTIONS.find(([start, end]) => t >= start && t < end);
   return {
-    t,
     caption: line?.[2] ?? '',
     fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST - 3.8, LAST - 0.1)),
     ended: t > END,

@@ -102,7 +102,7 @@ export const birdVertex = /* glsl */ `
     }
     float size = (gulls ? 1.15 : 1.12) * mix(0.9, 1.1, hash(15));
     if (gulls && sitting()) size *= smoothstep(0.0, 0.03, go) * (1.0 - smoothstep(0.0, 4.0, uAlarm.y - 6.0 - 11.0 * hash(22)));
-    if (!gulls) size *= smoothstep(0.5, 0.46, abs(at.x) / RUN);
+    if (!gulls) size *= 1.0 - smoothstep(0.46, 0.5, abs(at.x) / RUN);
 
     vec2 arc = fromGround(at.xz * 0.001 - uGround.xy);
     vec3 eye = vec3(0.0, uAlt, 0.0);

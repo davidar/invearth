@@ -12,7 +12,6 @@ export class View {
     this.fov = 60;
     this.bend = 1;    // -1 Earth as we know it, 0 flat, +1 inside out
     this.sun = latLonToDirection(0, 0);
-    this.exposureBias = 1;
     this.lamps = [0, 0]; // how far each lighthouse's lamp is turned from its usual time
   }
 
@@ -104,14 +103,5 @@ export class View {
     frameAt(this.dir, m);
     this.heading = Math.atan2(
       look.dot(east.setFromMatrixColumn(m, 0)), -look.dot(north.setFromMatrixColumn(m, 2)));
-  }
-
-  copy(other) {
-    this.dir.copy(other.dir);
-    this.sun.copy(other.sun);
-    for (const key of ['altitude', 'heading', 'pitch', 'roll', 'fov', 'bend', 'exposureBias']) {
-      this[key] = other[key];
-    }
-    return this;
   }
 }

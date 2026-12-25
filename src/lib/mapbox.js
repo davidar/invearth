@@ -11,16 +11,3 @@ export const heightUrl = (z, x, y) =>
 /** Roads and buildings, up to zoom 16 */
 export const vectorUrl = (z, x, y) =>
   `${API}/mapbox.mapbox-streets-v8/${z}/${x}/${y}.mvt?access_token=${MAPBOX_TOKEN}`;
-
-/** Fetch and decode off the main thread. Errors carry the HTTP status. */
-export async function loadBitmap(url, options = {}) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-  }
-  return createImageBitmap(await response.blob(), {
-    colorSpaceConversion: 'none',
-    premultiplyAlpha: 'none',
-    ...options,
-  });
-}

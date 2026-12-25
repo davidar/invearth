@@ -45,7 +45,7 @@ export function createBirds(shared) {
   const shape = bird();
   const alarm = { value: new THREE.Vector2() };
   const exag = { value: 1 };
-  const flocks = [[1, 190], [0, 320]].map(([gulls, count]) => {
+  for (const [gulls, count] of [[1, 190], [0, 320]]) {
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(shape.position, 3));
     geometry.setAttribute('aSpan', new THREE.Float32BufferAttribute(shape.span, 1));
@@ -66,11 +66,9 @@ export function createBirds(shared) {
     mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
     mesh.userData = { look, shadow };
     group.add(mesh);
-    return mesh;
-  });
+  }
   return {
     group,
-    flocks,
     /** 0 calm to 1 startled, and the sum of that over the seconds */
     startle(now, sofar) { alarm.value.set(now, sofar); },
     prepare({ view, altitude }) {

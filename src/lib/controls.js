@@ -7,6 +7,8 @@ const MAX_PITCH = Math.PI / 2 - 0.02;
 const MIN_CLEARANCE = 0.004; // four metres up
 const MAX_ALTITUDE_IN = 5800; // while still bending; once closed there's no limit
 const MAX_ALTITUDE_OUT = 30000;
+/** How high we can go in a world bent so far, unless it's closed: nearly to the middle */
+const roof = (bend) => (bend > 0 ? Math.min(MAX_ALTITUDE_IN / bend, MAX_ALTITUDE_OUT) : MAX_ALTITUDE_OUT);
 const FLIGHT = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE',
   'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'BracketLeft', 'BracketRight']);
 
@@ -29,6 +31,7 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
   let cruise = null;  // the height we chose, and how far above the ground that was
   let lift = 0;       // how fast hills are raising us above it, in km/s
   let pace = 0;       // the height above ground that our speed goes by
+  let spare = 0;      // room above the roof, for whoever was near the middle when the world opened
   let pressed = null; // where the pointer went down, until it's a drag or a pinch
 
   element.style.touchAction = 'none';
@@ -65,7 +68,7 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
     p[1] = e.clientY;
     if (pointers.size === 2) {
       const [m, n] = [...pointers.values()];
-      const d = Math.hypot(m[0] - n[0], m[1] - n[1]);
+      const d = Math.max(Math.hypot(m[0] - n[0], m[1] - n[1]), 1);
       if (pinch) {
         climb += Math.log(pinch / d) * 2.2 * over;
         lastClimb = e.timeStamp;
@@ -95,6 +98,7 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
     onInput('wheel');
   }, { passive: false });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Meta') keys.clear(); // a Mac won't tell us when they're let go
     if (!FLIGHT.has(e.code) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code.startsWith('Arrow')) {
       if (e.target.matches?.('input')) return; // the slider wants them
@@ -163,6 +167,14 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
     },
     /** Keep to the height we're at from here on */
     level() { cruise = null; },
+    /** The world has another shape all of a sudden: don't be past the middle of it. True if we had to come down */
+    fit() {
+      cruise = null;
+      if (view.bend <= 0 || view.altitude < (0.999 * EARTH_RADIUS) / view.bend) return false;
+      view.altitude = roof(view.bend);
+      velocity.rise = climb = lift = 0;
+      return true;
+    },
     update(dt) {
       const want = {
         ahead: held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown') + push.ahead,
@@ -204,16 +216,18 @@ export function createControls(view, element, { pad, getGroundHeight, onInput })
       const slow = closed ? 1 - 0.6 * THREE.MathUtils.smoothstep(view.altitude, 1500, EARTH_RADIUS) : 1;
       view.altitude += clearance * (Math.exp((velocity.rise * over * dt + wheel) * slow) - 1);
       if (closed && view.altitude > EARTH_RADIUS) cross();
-      const ceiling = closed ? EARTH_RADIUS
-        : view.bend > 0 ? Math.min(MAX_ALTITUDE_IN / view.bend, MAX_ALTITUDE_OUT) : MAX_ALTITUDE_OUT;
+      spare = closed ? EARTH_RADIUS - MAX_ALTITUDE_IN : spare * Math.exp(-dt * 1.5);
+      const ceiling = closed ? EARTH_RADIUS : roof(view.bend) + spare;
       view.altitude = THREE.MathUtils.clamp(
         view.altitude, getGroundHeight(view.dir) + MIN_CLEARANCE, ceiling);
+      const pressed = view.altitude === ceiling;
+      if (pressed) { cruise = null; lift = Math.min(lift, 0); } // or we'd climb back up, and through the middle
       // Come upright again as the new ground gets nearer
       if (view.roll) {
         view.roll *= Math.exp(-dt * 1.6 * (1 - THREE.MathUtils.smoothstep(view.altitude, 2500, 6000)));
         if (Math.abs(view.roll) < 1e-4) view.roll = 0;
       }
-      return { ...velocity, rise: velocity.rise + wheel };
+      return { ...velocity, rise: velocity.rise + wheel, pressed };
     },
   };
 }
