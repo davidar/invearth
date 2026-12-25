@@ -14,19 +14,19 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 #title { position: fixed; inset: 0; padding-bottom: 17vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 34px; text-align: center; transition: opacity 1.2s, visibility 1.2s; opacity: 0; visibility: hidden; }
 .intro #title { opacity: 1; visibility: visible; }
 #title h1 { font: 400 clamp(40px, 8.5vw, 124px)/1 var(--serif); letter-spacing: 0.01em; text-shadow: 0 2px 40px #0008; }
-#begin { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+#begin { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; max-width: 92vw; }
 #begin button { font-size: 19px; line-height: 1.3; padding: 12px 28px 13px; border-radius: 99px; border: 1px solid #f4efe680; backdrop-filter: blur(8px); transition: background 0.3s, color 0.3s; }
 #begin button:not(:disabled):hover, #play:not(:disabled) { background: var(--ink); color: #0b1420; }
 #play:not(:disabled):hover { background: #fff; }
 #play:disabled { cursor: default; opacity: 0.8; min-width: 150px; }
 #hint { font-size: 17px; opacity: 0.75; max-width: 88vw; text-wrap: balance; }
 
-#caption { position: fixed; left: 8vw; right: 8vw; bottom: 11vh; text-align: center; font: 400 clamp(20px, 2.5vw, 36px)/1.3 var(--serif); text-shadow: 0 0 28px #000c, 0 0 10px #000a, 0 1px 3px #000c; opacity: 0; transition: opacity 0.9s; pointer-events: none; text-wrap: balance; }
+#caption { position: fixed; left: 8vw; right: 8vw; bottom: calc(max(11vh, 50px) + var(--low, 0px)); text-align: center; font: 400 clamp(20px, 2.5vw, 36px)/1.3 var(--serif); text-shadow: 0 0 28px #000c, 0 0 10px #000a, 0 1px 3px #000c; opacity: 0; transition: opacity 0.9s; pointer-events: none; text-wrap: balance; }
 #caption.on, #name.on { opacity: 1; }
 #name { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; font-size: clamp(34px, 4.6vw, 72px); line-height: 1.1; text-shadow: 0 0 40px #000a, 0 0 10px #0006; opacity: 0; transition: opacity 0.7s; pointer-events: none; }
 @keyframes breathe { to { opacity: 0.55; } }
 .dark #name.on { animation: breathe 2s ease-in-out 1.5s infinite alternate; }
-#pause { position: fixed; left: 5vw; right: 5vw; bottom: 4vh; text-align: center; text-wrap: balance; text-shadow: 0 0 10px #000c, 0 0 3px #000a; opacity: 0; transition: opacity 0.5s; pointer-events: none; }
+#pause { position: fixed; left: 5vw; right: 5vw; bottom: calc(max(4vh, 24px) + var(--low, 0px)); text-align: center; text-wrap: balance; text-shadow: 0 0 10px #000c, 0 0 3px #000a; opacity: 0; transition: opacity 0.5s; pointer-events: none; }
 .film.paused:not(.idle):not(.dark) #pause { opacity: 0.85; }
 #end { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; text-align: center; opacity: 0; visibility: hidden; transition: opacity 1.4s, visibility 1.4s; pointer-events: none; }
 #end.on { opacity: 1; visibility: visible; }

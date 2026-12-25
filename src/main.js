@@ -699,5 +699,6 @@ init().catch((error) => {
   failed = true;
   console.error('Failed to start:', error);
   $('play').textContent = error.message;
+  $('hint').hidden = true;
   body.classList.remove('loading');
 });
