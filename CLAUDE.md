@@ -38,8 +38,11 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    Alpha carries a distance for step 8
 7. Lights of ships and aircraft
 8. Temporal filter. While the world is whole (bend -1 or 1) it rolls rigidly, so reprojection is
-   one matrix computed in doubles; flat, half open or bending it goes through `locate()`
-9. Bloom, eye adaptation (1x1 target; only opens wide at night), grade, grain
+   one matrix computed in doubles; flat, half open or bending it goes through `locate()`. Reflections
+   in the sea are one random ray per pixel and frame: past the nearest waves it takes longer over them
+   and shares between neighbours (`uChance`)
+9. Bloom, eye adaptation (1x1 target; only opens wide at night; it also notes the average colour of the
+   picture, a little of which strays everywhere and keeps shade from being pitch black), grade, grain
 
 Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
@@ -66,6 +69,8 @@ Notes
 - `use()` compiles every shader before the title shows, and `rehearse()` draws each of them once.
   Anything drawn later for the first time would make the film falter, so a new shader needs a mesh
   that takes part in that
+- A beam is a cone, and is evaluated where a ray gets deepest into it, not where it passes closest
+  (`beamGlow()`): near its end the two are far apart
 - Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
   picture), then the small sky map. `openness()` darkens corners. Both cost nothing at level 0
 - In the hollow world a ray that never leaves the air is split at its highest point, or clouds near
@@ -110,6 +115,8 @@ Notes
   `lib/birds.js` - Gulls, which take fright and leave as the horizon lifts. `lib/traffic.js`
 - `lib/score.js` plays `public/audio`; the film's clock follows it. The music is made by
   `tools/score` (`publish.sh` renders and encodes it all, about a minute)
+- `lib/recorder.js` - Records the film from the page. Captions and credits are HTML, so it writes them
+  onto each frame itself, where the page has them
 - `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
   lift us over them (`follow()`). `src/main.js` - Modes, interface, links. `lib/places.js` - Places
 - Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. `hover`
@@ -156,7 +163,8 @@ Notes
    triangle, even if it was compiled and linked long ago. Make and draw everything at the start
 15. **A first visit waits for every shader to compile.** Functions are written out wherever they're
    called and loops of a fixed length unrolled: NVIDIA's compiler once took ten seconds over the composite.
-   Call the big ones from one place only, and write loops up to `n * uOne`
+   Call the big ones from one place only, and write loops up to `n * uOne`. And a big shader pays
+   everywhere for what it does anywhere: a second reflected ray, however written, cost every pixel
 16. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
    making a shader cheaper
 17. **Stills don't show everything.** They load only what the view needs. The running film loads for
