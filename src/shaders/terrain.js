@@ -1,3 +1,4 @@
+import { FALLS } from '../lib/grid.js';
 import { bendChunk, liftChunk, toneChunk } from './world.js';
 
 export const ROCKY = 1.6; // km from the lighthouses that cliffs are drawn as bare rock
@@ -134,12 +135,15 @@ export const terrainFragment = /* glsl */ `
     // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
     float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
     // The mesh is coarser than the coast. Where it climbs out of the sea that's the shore:
-    // what the photograph has there, surf and all, belongs at its foot. (Rivers may well be steep)
+    // what the photograph has there, surf and all, belongs at its foot. (Rivers and lakes lie level)
     vec3 facet = cross(dFdx(vRel), dFdy(vRel));
     vec2 across = dFdx(vUv), along = dFdy(vUv);
     vec2 uphill = vec2(along.y * dFdx(vHeight) - across.y * dFdy(vHeight), across.x * dFdy(vHeight) - along.x * dFdx(vHeight)) * sign(across.x * along.y - across.y * along.x);
-    float ashore = min(slope.a / max(slope.b, 0.004), 1.0) * smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
-    water *= 1.0 - ashore;
+    float kind = slope.a / max(slope.b, 0.004), sea = smoothstep(0.5, 0.9, kind);
+    float ashore = sea * smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
+    // And where a river falls it's no mirror, but white, as in the photograph
+    float falls = (1.0 - sea) * min(kind / ${FALLS.toFixed(1)}, 1.0) * smoothstep(0.16, 0.40, dot(albedo, vec3(0.3, 0.6, 0.1)));
+    water *= 1.0 - max(ashore, falls);
     if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
     if (ashore * slope.b > 0.01) {
       // It looks like the land further up

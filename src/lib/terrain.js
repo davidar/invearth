@@ -273,8 +273,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       }
     }
     const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (cy + 0.5)) / count)));
+    const water = rivers ? { url: new URL(vectorUrl(cz, cx, cy), location.href).href, z: cz, lat } : null;
     return {
-      key: `${cz}/${cx}/${cy}`, urls, spacing: (40030000 / count / 256) * Math.cos(lat),
+      key: `${cz}/${cx}/${cy}${water ? ' and rivers' : ''}`, urls, water, spacing: (40030000 / count / 256) * Math.cos(lat),
       u: x * size - cx, v: y * size - cy, size,
     };
   }

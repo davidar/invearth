@@ -5,6 +5,9 @@
  * slope there'd be a step between the two.
  */
 
+/** In a slope map's fourth channel the sea is 1, and rivers are up to this where they fall */
+export const FALLS = 0.4;
+
 /** What comes before a, given those after it. Cliffs don't go on: they'd end in a spike */
 function onward(a, b, c) {
   const last = a - b;

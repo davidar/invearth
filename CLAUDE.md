@@ -117,8 +117,11 @@ Notes
 - The tiles end at 85 degrees. Seen from outside, the holes at the poles are drawn as sea (`ground` in
   composite.js), and `polar()` puts ice on it
 - The mesh is coarser than the coast. Where it climbs out of the sea, that's shore (`ashore` in
-  shaders/terrain.js), and looks like the photograph further uphill. Slope maps say how much is water, and
-  how much of that is the sea: a river's banks may well be steep
+  shaders/terrain.js), and looks like the photograph further uphill
+- Elevation data smear steep banks out over the water below. So rivers and lakes are lowered to the lowest
+  water close by and raised again (`settle()`, after which waterfalls are where they were), and banks begin
+  a facet of the mesh behind the shore (`embank()`). Both look across a tile's edge, or there'd be steps.
+  Slope maps say how much is water, and in the last channel whether that's the sea, or falls (`FALLS`)
 - Near the capes steep ground is painted as bare rock, fading out along the coast (`ROCKY`). Never
   decide such things by the tile: they'd change along its edges
 - Below level 2 a tile is drawn with every second, fourth or eighth row of its mesh where that's off

@@ -3,7 +3,7 @@ import { drawStreets } from './streets.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
 import { DEM, loadHeights } from './heights.js';
-import { sample } from './grid.js';
+import { FALLS, sample } from './grid.js';
 
 /**
  * Turns one map tile into something ready to upload: decodes the elevation,
@@ -21,6 +21,8 @@ const PLOTS = 16;  // squares across a tile, for finding bare ground
 
 const BORDER = 12;  // of the neighbours, round a coast
 const WIDE = DEM + 2 * BORDER;
+const SMEAR = 70;   // metres: so far the elevation data spread steep banks over the water below
+const RIM = 8;      // cells: so far beyond its own edge a map tile knows the water
 
 const canvas = new OffscreenCanvas(DEM, DEM);
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -36,7 +38,7 @@ self.onmessage = async ({ data: job }) => {
       job.satellite && loadBitmap(job.satellite),
       job.elevation && loadHeights(job.elevation).then((heights) =>
         (job.finer && !heights?.some((h) => h > 0.5) ? patchwork(job.finer) : heights)),
-      job.water && loadVectors(job.water.url).then((tile) => waterMask(tile, job.water, job.patch ? FINE : DEM)).catch(() => null),
+      job.water && loadVectors(job.water.url).then((tile) => (job.patch ? waterMask(tile, job.water, FINE) : waterMask(tile, wider(job.water, RIM), DEM + 2 * RIM))).catch(() => null),
     ]);
     const tile = await build(job, satellite, elevation, mapped);
     const photo = satellite && unpack(satellite);
@@ -70,8 +72,11 @@ async function patchwork(urls) {
   return heights;
 }
 
+/** The same part of a tile, and so many cells more on every side */
+const wider = ({ u, v, size, ...rest }, cells) => ({ ...rest, u: u - (size * cells) / DEM, v: v - (size * cells) / DEM, size: size * (1 + (2 * cells) / DEM) });
+
 /** How much of each cell is water on the map, 0 to 255, over a tile or a part of it */
-const pool = new OffscreenCanvas(DEM, DEM).getContext('2d', { willReadFrequently: true });
+const pool = new OffscreenCanvas(WIDE, WIDE).getContext('2d', { willReadFrequently: true });
 function waterMask(tile, { u, v, size, z, lat }, n) {
   const { extent, features } = readLayer(tile, 'water');
   const scale = n / (extent * size);
@@ -107,6 +112,79 @@ function waterMask(tile, { u, v, size, z, lat }, n) {
   const mask = new Uint8Array(n * n);
   for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4 + 3];
   return mask;
+}
+
+/**
+ * Elevation data have steep banks smeared out over the water, which then would
+ * climb them. So it's lowered to the lowest of it close by, and raised again to
+ * the highest: a waterfall moves upstream and returns to its place, but where
+ * only a bank was high the water stays down
+ */
+function settle(heights, water, n, spacing) {
+  const cells = Int32Array.from(heights.keys()).filter((k) => water[k]);
+  const next = new Float32Array(cells.length);
+  const before = Float32Array.from(cells, (k) => heights[k]);
+  for (const side of [1, -1]) {
+    // In turn from the four next to each and from all eight: that's almost round
+    for (let left = Math.max(1, Math.round(SMEAR / spacing)); left; left--) {
+      const all = left % 2 === 0;
+      for (let c = 0; c < cells.length; c++) {
+        const k = cells[c], i = k % n, west = i > 0, east = i < n - 1;
+        let h = heights[k];
+        const see = (m) => { if (water[m] && (heights[m] - h) * side < 0) h = heights[m]; };
+        if (west) see(k - 1);
+        if (east) see(k + 1);
+        see(k - n);
+        see(k + n);
+        if (all && west) { see(k - n - 1); see(k + n - 1); }
+        if (all && east) { see(k - n + 1); see(k + n + 1); }
+        next[c] = h;
+      }
+      for (let c = 0; c < cells.length; c++) heights[cells[c]] = next[c];
+    }
+  }
+  // That makes terraces of a slope
+  for (let left = 3; left; left--) {
+    for (let c = 0; c < cells.length; c++) {
+      const k = cells[c], i = k % n;
+      let sum = heights[k], count = 1;
+      for (const m of [i > 0 ? k - 1 : -1, i < n - 1 ? k + 1 : -1, k - n, k + n]) if (water[m]) { sum += heights[m]; count++; }
+      next[c] = sum / count;
+    }
+    for (let c = 0; c < cells.length; c++) heights[cells[c]] = next[c];
+  }
+  for (let c = 0; c < cells.length; c++) heights[cells[c]] = Math.min(heights[cells[c]], before[c]);
+}
+
+/**
+ * The mesh is coarser than the shores of rivers and lakes. Any of its facets with
+ * water in it has to lie level, or that would climb the bank: so banks begin behind
+ * it. Lakes across a tile's edge count as well: level has them all, and is Infinity on land
+ */
+function embank(grid, level, n) {
+  const wide = n + 2 * RIM;
+  const lake = Uint8Array.from(level, (h) => (h < Infinity ? 1 : 0));
+  const around = (k, all) => {
+    const i = k % wide, west = i > 0, east = i < wide - 1;
+    return [k - wide, k + wide, west ? k - 1 : -1, east ? k + 1 : -1, ...(all ? [west ? k - wide - 1 : -1, west ? k + wide - 1 : -1, east ? k - wide + 1 : -1, east ? k + wide + 1 : -1] : [])];
+  };
+  let shore = [];
+  for (let k = 0; k < lake.length; k++) if (lake[k] && around(k).some((m) => lake[m] === 0)) shore.push(k);
+  for (let left = Math.ceil(1.6 * (n / SEGMENTS)) - 1; left && shore.length; left--) {
+    const next = new Set();
+    for (const k of shore) {
+      for (const m of around(k, left % 2 === 0)) {
+        if (lake[m] !== 0 || (level[m] < Infinity && !next.has(m))) continue;
+        next.add(m);
+        level[m] = Math.min(level[m], level[k]);
+      }
+    }
+    shore = [...next];
+  }
+  for (let k = 0; k < grid.length; k++) {
+    const i = k % n;
+    grid[k] = Math.min(grid[k], level[((k - i) / n + RIM) * wide + RIM + i]);
+  }
 }
 
 /**
@@ -147,27 +225,52 @@ function seaWithin(mapped, grid, n, spacing) {
 }
 
 /**
- * Metres to the nearest land, over one shallower tile and the rim of its
- * neighbours. Tiles know nothing of land across their own edges; this keeps
- * the depth of the sea from changing abruptly there.
+ * What there is around: over one shallower tile and the rim of its neighbours.
+ * Tiles know nothing of what's across their own edges; this keeps the depth of
+ * the sea and the height of lakes from changing abruptly there.
+ * away: metres to the nearest land; level: how high the map's water lies, and
+ * a little way ashore, too.
  */
 const coasts = new Map();
-function coast({ key, urls, spacing }) {
+const nearby = new Map();
+function heightsNearby(url) {
+  let heights = nearby.get(url);
+  if (!heights) {
+    heights = loadHeights(url);
+    heights.catch(() => nearby.delete(url));
+    nearby.set(url, heights);
+    if (nearby.size > 24) nearby.delete(nearby.keys().next().value);
+  }
+  return heights;
+}
+function coast({ key, urls, spacing, water: map }) {
   let field = coasts.get(key);
   if (!field) {
-    field = Promise.all(urls.map((url) => url && loadHeights(url))).then((parts) => {
-      const water = new Uint8Array(WIDE * WIDE).fill(1);
+    field = Promise.all([map && loadVectors(map.url).catch(() => null), ...urls.map((url) => url && heightsNearby(url))]).then(([tile, ...parts]) => {
+      const sea = new Uint8Array(WIDE * WIDE).fill(1);
+      const level = new Float32Array(WIDE * WIDE);
       parts.forEach((part, k) => {
         if (!part) return;
         const left = BORDER + ((k % 3) - 1) * DEM;
         const top = BORDER + (Math.floor(k / 3) - 1) * DEM;
         for (let j = Math.max(0, -top); j < Math.min(DEM, WIDE - top); j++) {
           for (let i = Math.max(0, -left); i < Math.min(DEM, WIDE - left); i++) {
-            if (part[j * DEM + i] > 0.5) water[(top + j) * WIDE + left + i] = 0;
+            level[(top + j) * WIDE + left + i] = part[j * DEM + i];
+            if (part[j * DEM + i] > 0.5) sea[(top + j) * WIDE + left + i] = 0;
           }
         }
       });
-      return offshore(water, WIDE, spacing);
+      const away = offshore(sea, WIDE, spacing);
+      if (!tile) return { away };
+      const water = waterMask(tile, wider({ ...map, u: 0, v: 0, size: 1 }, BORDER), WIDE).map((s) => (s > 40 ? 1 : 0));
+      settle(level, water, WIDE, spacing);
+      for (let k = 0; k < level.length; k++) {
+        if (water[k]) continue;
+        level[k] = Infinity;
+        const i = k % WIDE;
+        for (const next of [i > 0 ? k - 1 : -1, i < WIDE - 1 ? k + 1 : -1, k - WIDE, k + WIDE]) if (water[next]) level[k] = Math.min(level[k], level[next]);
+      }
+      return { away, level };
     });
     field.catch(() => coasts.delete(key));
     coasts.set(key, field);
@@ -176,7 +279,22 @@ function coast({ key, urls, spacing }) {
   return field;
 }
 
-async function build({ z, x, y, patch, coast: around }, satellite, elevation, share) {
+/** How high water lies in the middle of a tile's cell, by what a shallower one says */
+function surface(level, { u, v, size }, n) {
+  return (i, j) => {
+    const x = BORDER + (u + ((i + 0.5) / n) * size) * DEM - 0.5, y = BORDER + (v + ((j + 0.5) / n) * size) * DEM - 0.5;
+    const west = Math.floor(x), north = Math.floor(y);
+    let sum = 0, weight = 0;
+    for (let c = 0; c < 4; c++) { // smooth, but only from where there's water
+      const h = level[(north + (c >> 1)) * WIDE + west + (c & 1)];
+      const w = (c & 1 ? x - west : west + 1 - x) * (c >> 1 ? y - north : north + 1 - y);
+      if (h < Infinity) { sum += h * w; weight += w; }
+    }
+    return weight > 0.001 ? sum / weight : Infinity;
+  };
+}
+
+async function build({ z, x, y, patch, coast: around }, satellite, elevation, map) {
   const count = 2 ** z;
   const latAt = (row) => Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / count))) / DEG;
   const lonAt = (col) => (col / count) * 360 - 180;
@@ -213,8 +331,31 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
   const spacing = (width * 1000) / n; // metres
   const water = new Uint8Array(n * n);
   const colour = z >= 9 && satellite ? pixels(satellite, n) : null;
+  let share = map;    // how much of each cell is water, says the map
+  if (map && !patch) share = grid.map((_, k) => map[(Math.floor(k / n) + RIM) * (n + 2 * RIM) + RIM + (k % n)]);
   const mapped = share && share.map((s) => (s > 127 ? 1 : 0));
-  const tidal = mapped && !patch ? seaWithin(mapped, grid, n, spacing) : null;
+  let field = null;
+  let before = null;  // as the elevation data have it
+  let tidal = null;
+  if (map && !patch) {
+    before = grid.slice();
+    const inside = mapped.reduce((sum, w) => sum + w, 0), outside = map.reduce((sum, w) => sum + (w > 127), -inside);
+    // Not for every pond
+    if (around && (inside > 0.005 * n * n || outside > RIM)) field = await coast(around).catch(() => null);
+    const level = field?.level ? surface(field.level, around, n) : null;
+    if (level) {
+      for (let k = 0; k < grid.length; k++) if (mapped[k]) grid[k] = Math.min(grid[k], level(k % n, Math.floor(k / n)));
+    } else settle(grid, mapped, n, spacing);
+    tidal = seaWithin(mapped, grid, n, spacing);
+    const wide = n + 2 * RIM;
+    embank(grid, Float32Array.from(map, (w, m) => {
+      const i = (m % wide) - RIM, j = Math.floor(m / wide) - RIM;
+      if (w <= 127) return Infinity;
+      if (i >= 0 && j >= 0 && i < n && j < n) return tidal[j * n + i] ? Infinity : grid[j * n + i];
+      const h = level ? level(i, j) : 0;
+      return h > 3 ? h : Infinity;
+    }), n);
+  }
   if (patch) for (let i = 0; i < grid.length; i++) water[i] = grid[i] < 0 ? 1 : 0;
   else for (let i = 0; i < grid.length; i++) {
     const h = grid[i];
@@ -228,7 +369,7 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
     else if (h <= 3 && z >= 11) water[i] = b - r > 12 ? 1 : 0;
   }
   if (!patch) {
-    const field = around && water.includes(1) ? await coast(around).catch(() => null) : null;
+    if (!field && around && water.includes(1)) field = await coast(around).catch(() => null);
     const near = z >= 11 ? offshore(water, n, spacing) : null;
     const rim = Math.max(60, spacing * 3);
     for (let j = 0; j < n; j++) {
@@ -245,7 +386,7 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
         let away = near ? near[k] : 1e6;
         if (field) {
           const { u, v, size } = around;
-          const far = sample(field, WIDE, (BORDER + (u + ((i + 0.5) / n) * size) * DEM) / WIDE, (BORDER + (v + ((j + 0.5) / n) * size) * DEM) / WIDE);
+          const far = sample(field.away, WIDE, (BORDER + (u + ((i + 0.5) / n) * size) * DEM) / WIDE, (BORDER + (v + ((j + 0.5) / n) * size) * DEM) / WIDE);
           const edge = Math.min(1, (Math.min(i, j, n - 1 - i, n - 1 - j) * spacing) / rim);
           away = far + (Math.min(away, far + 40) - far) * edge * edge * (3 - 2 * edge);
         }
@@ -274,6 +415,9 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
   const fine = !!site;
   const slope = fine ? new Uint16Array(n * n * 4) : new Uint8Array(n * n * 4);
   const write = fine ? (k, v) => { slope[k] = half(v / 255); } : (k, v) => { slope[k] = v; };
+  // Light falls on the banks of rivers and lakes as the data have them, or they'd be outlined
+  const coastal = water.includes(1);
+  const lie = before ? grid.map((h, k) => (water[k] || ours?.[k] || Math.abs(h - before[k]) < 0.8 ? h : before[k])) : grid;
   for (let j = 0; j < n; j++) {
     const up = Math.max(0, j - 1);
     const down = Math.min(n - 1, j + 1);
@@ -283,8 +427,8 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
       const right = Math.min(n - 1, i + 1);
       // Three times as steep: that's how the land is drawn from afar, and it
       // spreads gentle slopes over more of the 8 bits
-      const east = 3 * (grid[j * n + right] - grid[j * n + left]) / ((right - left) * spacing);
-      const north = 3 * (grid[up * n + i] - grid[down * n + i]) / ((down - up) * spacing);
+      const east = 3 * (lie[j * n + right] - lie[j * n + left]) / ((right - left) * spacing);
+      const north = 3 * (lie[up * n + i] - lie[down * n + i]) / ((down - up) * spacing);
       const len = Math.sqrt(east * east + north * north + 1);
       let wet = water[k];
       if (mapped) wet = water[k] || (mapped[k] && !ours?.[k]) ? 1 : 0;
@@ -297,7 +441,9 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, sh
       write(k * 4, 128 - (level ? 0 : (east / len) * 127));
       write(k * 4 + 1, 128 - (level ? 0 : (north / len) * 127));
       write(k * 4 + 2, wet * 255);
-      write(k * 4 + 3, water[k] * 255); // the sea, not just any water
+      // The sea, a level river or lake, or one that falls
+      const drop = wet ? Math.hypot((grid[j * n + right] - grid[j * n + left]) / (right - left), (grid[up * n + i] - grid[down * n + i]) / (down - up)) / spacing : 0;
+      write(k * 4 + 3, water[k] || (patch && coastal && wet) ? 255 : Math.min(Math.max((drop - 0.3) / 0.4, 0), 1) * FALLS * 255);
     }
   }
 
