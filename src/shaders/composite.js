@@ -147,10 +147,11 @@ export const compositeFragment = /* glsl */ `
   // Flat clouds, for everything too far away to march through.
   // How thick the weather is, 0 to 1: the map, with billows finer than it can
   // hold carved into the thinner parts. Nearer by, just what we'd fly between
+  float solidity(float px) { return 1.0 - smoothstep(0.35, 1.7, px); }
   float weather(vec3 d, float px, float lod) {
     float c = textureLod(uCloudMap, cloudUv(d), lod).r;
     if (c < 0.02) return 0.0;
-    float solid = 1.0 - smoothstep(0.35, 1.7, px);
+    float solid = solidity(px);
     float near = solid > 0.0 ? billows(d, c, px) : 0.0;
     if (solid >= 1.0) return near;
     vec3 q = d * R;
@@ -176,13 +177,13 @@ export const compositeFragment = /* glsl */ `
     float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
     // Relief: bright towards the light, and in the shade of whatever rises there
     vec3 side = uSun - d * mu;
-    float sn = max(length(side), 1e-3), s = max(px * 1.6, 5.0);
+    float sn = max(length(side), 1e-3), wide = max(px * 1.6, 5.0), s = mix(wide, max(px * 1.6, 0.9), solidity(px));
     side /= sn;
     float slope = (weather(normalize(d + side * s / R), px, lod) - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
       float lit = (max(mu, 0.02) - slope * sn) * steep;
-      float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * s * 4.0 / R)), lod + 1.5).r;
-      float shade = smoothstep(-0.10, 0.25, (beyond - c) * 13.0 / (s * 4.0) - max(mu, 0.0) / sn);
+      float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * wide * 4.0 / R)), lod + 1.5).r;
+      float shade = smoothstep(-0.10, 0.25, (beyond - c) * 13.0 / (wide * 4.0) - max(mu, 0.0) / sn);
       light = mix(light, max(lit, 0.0), 0.75) * (1.0 - 0.55 * shade);
     }
     // Too small to see from here, their tops and sides stand up into the last light
