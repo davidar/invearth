@@ -126,12 +126,28 @@ export const compositeFragment = /* glsl */ `
     return smoothstep(0.004, 0.03, albedo.b - albedo.r) * (1.0 - smoothstep(0.10, 0.25, albedo.g));
   }
 
+  // The clouds of cloudDensity(), from above: the same billows in the same places
+  float billows(vec3 d, float c, float px) {
+    if (c < 0.05) return 0.0;
+    c = smoothstep(0.05, 0.85, c);
+    vec3 q = d * (R + mix(CLOUD_LO, CLOUD_HI, mix(0.14, 0.40, c)));
+    float base = remap(textureLod(uNoise, q / 27.0 + vec3(uTime * 0.0004, 0.0, 0.0), log2(max(px * 4.7, 1.0))).r, 1.0 - mix(0.34, 1.0, c), 1.0);
+    if (base <= 0.0) return 0.0;
+    vec3 e = textureLod(uNoise, q / 6.1 - vec3(0.0, uTime * 0.002, 0.0), log2(max(px * 21.0, 1.0))).rgb;
+    base = remap(base, (1.0 - e.g * 0.55 - e.b * 0.45) * 0.62 * (1.0 - base * 0.5), 1.0);
+    base = remap(base, 0.17 * (1.0 - smoothstep(0.25, 0.8, px)), 1.0);   // what the finest details take off
+    return 0.55 * smoothstep(0.0, 0.10, base) + 0.45 * sqrt(base);
+  }
+
   // Flat clouds, for everything too far away to march through.
   // How thick the weather is, 0 to 1: the map, with billows finer than it can
-  // hold carved into the thinner parts
+  // hold carved into the thinner parts. Nearer by, just what we'd fly between
   float weather(vec3 d, float px, float lod) {
     float c = textureLod(uCloudMap, cloudUv(d), lod).r;
     if (c < 0.02) return 0.0;
+    float solid = 1.0 - smoothstep(0.35, 1.7, px);
+    float near = solid > 0.0 ? billows(d, c, px) : 0.0;
+    if (solid >= 1.0) return near;
     vec3 q = d * R;
     vec4 mean = textureLod(uNoise, vec3(0.5), 7.0);
     vec4 big = textureLod(uNoise, q / 96.0, log2(max(px * 1.33, 1.0))) - mean;
@@ -142,7 +158,7 @@ export const compositeFragment = /* glsl */ `
       vec4 tiny = textureLod(uNoise, q / 5.3 + small.a * 0.5, log2(max(px * 24.0, 1.0))) - mean;
       n += (big.g * 0.35 + small.g * 0.35 + tiny.g * 0.45 + tiny.b * 0.25) * close;
     }
-    return clamp(c + n * smoothstep(0.02, 0.22, c) * (1.0 - 0.88 * smoothstep(0.28, 0.62, c)), 0.0, 1.0);
+    return mix(clamp(c + n * smoothstep(0.02, 0.22, c) * (1.0 - 0.88 * smoothstep(0.28, 0.62, c)), 0.0, 1.0), near, solid);
   }
 
   vec4 flatClouds(vec3 d, float px, float far) {
@@ -157,7 +173,7 @@ export const compositeFragment = /* glsl */ `
     vec3 side = uSun - d * mu;
     float sn = max(length(side), 1e-3), s = max(px * 1.6, 5.0);
     side /= sn;
-    float slope = (weather(normalize(d + side * s / R), px, lod) - c) * 9.0 / s, steep = 1.0 / sqrt(1.0 + slope * slope);
+    float slope = (weather(normalize(d + side * s / R), px, lod) - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
       float lit = (max(mu, 0.02) - slope * sn) * steep;
       float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * s * 4.0 / R)), lod + 1.5).r;
