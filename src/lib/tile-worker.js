@@ -20,6 +20,7 @@ const PLOTS = 16;  // squares across a tile, for finding bare ground
 
 const BORDER = 12;  // of the neighbours, round a coast
 const WIDE = DEM + 2 * BORDER;
+const SEA_LEVEL = '#0186a0';  // as elevation tiles write it
 
 const canvas = new OffscreenCanvas(DEM, DEM);
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -34,11 +35,8 @@ self.onmessage = async ({ data: job }) => {
     }
     const [satellite, elevation, mapped] = await Promise.all([
       job.satellite && loadBitmap(job.satellite),
-      // Open ocean has no elevation tiles: a 404 there just means sea level
-      job.elevation && loadBitmap(job.elevation).catch((error) => {
-        if (error.status === 404) return null;
-        throw error;
-      }),
+      job.elevation && loadHeights(job.elevation).then((bitmap) =>
+        (job.finer && (!bitmap || isLevel(bitmap)) ? patchwork(job.finer) : bitmap)),
       job.water && loadVectors(job.water.url).then((tile) => waterMask(tile, job.water, job.patch ? FINE : DEM)).catch(() => null),
     ]);
     const tile = build(job, satellite, elevation, job.coast && await coast(job.coast).catch(() => null), mapped);
@@ -54,6 +52,34 @@ self.onmessage = async ({ data: job }) => {
 function pixels(bitmap, n) {
   ctx.drawImage(bitmap, 0, 0, n, n);
   return ctx.getImageData(0, 0, n, n).data;
+}
+
+/** Open ocean has no elevation tiles: a 404 there just means sea level */
+const loadHeights = (url) => loadBitmap(url).catch((error) => {
+  if (error.status === 404) return null;
+  throw error;
+});
+
+function isLevel(bitmap) {
+  const data = pixels(bitmap, DEM);
+  for (let i = 0; i < data.length; i += 4) if (data[i] * 65536 + data[i + 1] * 256 + data[i + 2] > 100005) return false;
+  return true;
+}
+
+/** A tile's heights from those of the four below it, or of the four below one of those */
+async function patchwork(urls) {
+  const parts = await Promise.all(urls.map((url) => (Array.isArray(url) ? patchwork(url) : loadHeights(url))));
+  const g = new OffscreenCanvas(DEM, DEM).getContext('2d');
+  g.imageSmoothingEnabled = false;   // they're numbers, not colours
+  g.fillStyle = SEA_LEVEL;
+  g.fillRect(0, 0, DEM, DEM);
+  parts.forEach((part, i) => {
+    if (!part) return;
+    // Without the last row and column, which may be missing: see mend()
+    g.drawImage(part, 0, 0, DEM - 1, DEM - 1, (i & 1) * DEM / 2, (i >> 1) * DEM / 2, DEM / 2, DEM / 2);
+    part.close();
+  });
+  return g.canvas.transferToImageBitmap();
 }
 
 /** How much of each cell is water on the map, 0 to 255, over a tile or a part of it */
@@ -141,11 +167,8 @@ const coasts = new Map();
 function coast({ key, urls, spacing }) {
   let field = coasts.get(key);
   if (!field) {
-    field = Promise.all(urls.map((url) => url && loadBitmap(url).catch((error) => {
-      if (error.status === 404) return null;
-      throw error;
-    }))).then((bitmaps) => {
-      wide.fillStyle = '#0186a0'; // sea level, as elevation tiles write it
+    field = Promise.all(urls.map((url) => url && loadHeights(url))).then((bitmaps) => {
+      wide.fillStyle = SEA_LEVEL;
       wide.fillRect(0, 0, WIDE, WIDE);
       bitmaps.forEach((bitmap, i) => {
         if (!bitmap) return;
@@ -189,6 +212,17 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, s
     elevation.close();
     for (let i = 0; i < grid.length; i++) {
       grid[i] = -10000 + (data[i * 4] * 65536 + data[i * 4 + 1] * 256 + data[i * 4 + 2]) * 0.1;
+    }
+    // In Antarctica the last hundred metres of a tile may be missing: a ditch, miles deep
+    if (y / count > 0.68) {
+      const most = 2 ** Math.max(z - 8, 0) + 1;
+      const mend = (edge, step) => {
+        let k = edge;
+        for (let i = 0; i < most && Math.abs(grid[k]) < 0.5; i++) k += step;
+        if (grid[k] > 100) for (; edge !== k; edge += step) grid[edge] = grid[k];
+      };
+      for (let i = 0; i < n; i++) mend(n * (n - 1) + i, -n);
+      for (let i = 0; i < n; i++) mend(n * i + n - 1, -1);
     }
   }
 

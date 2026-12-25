@@ -15,6 +15,17 @@ const STREET_ZOOM = [8, 16]; // where street lights are drawn one by one
 const LAMP_ZOOM = 13;        // from here on every lamp is drawn by itself
 const DUSK = 0.05;           // they're lit once the sun is this low
 const WATER_ZOOM = [8, 16];  // where rivers and lakes are taken from the map
+// Greenland and Antarctica have their heights only from zoom 6 on, and are flat in the tiles above.
+// One tile is missing even there. We put these together from the four below, up to zoom 4: from
+// further off nobody can tell
+const isHoled = ({ z, x, y }) => {
+  const [u, v] = [x / 2 ** z, y / 2 ** z];
+  return z === 6 ? x === 25 && y === 15 : (z === 4 || z === 5) && (v > 0.68 || (v < 0.3 && u > 0.24 && u < 0.48));
+};
+const coverOf = ({ z, x, y }) => [0, 1, 2, 3].map((i) => {
+  const t = { z: z + 1, x: x * 2 + (i & 1), y: y * 2 + (i >> 1) };
+  return isHoled(t) ? coverOf(t) : new URL(heightUrl(t.z, t.x, t.y), location.href).href;
+});
 const SPLIT = 1.25;          // split a tile when nearer than this many of its widths
 const SITE_SPLIT = 2.4;      // the same where the ground is sculpted: cliffs need a finer mesh
 const MAX_REQUESTS = 16;
@@ -208,6 +219,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         id, z: tile.z, x: tile.x, y: tile.y,
         satellite: tile.z > IMAGE_ZOOM ? null : new URL(satelliteUrl(tile.z, tile.x, tile.y, sharp), location.href).href,
         elevation: deep ? null : new URL(heightUrl(tile.z, tile.x, tile.y), location.href).href,
+        finer: isHoled(tile) ? coverOf(tile) : null,
         patch: deep ? cutPatch(tile) : null,
         coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
         water: rivers && tile.z >= WATER_ZOOM[0] ? waterOf(tile) : null,
