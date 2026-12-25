@@ -40,6 +40,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   const jobs = new Map();
   let nextJob = 0;
   let queue = [];
+  let waiting = false;  // to ask again for something that failed
   let clock = 0;
   let frame = 0;
   let version = 0;
@@ -64,13 +65,20 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       const post = (job) => workers[id % workers.length].postMessage({ id, ...job });
       if (probe) {
         probe.state = 'loading';
-        jobs.set(id, ({ bits = 0 }) => { probe.state = 'ready'; probe.bits = bits; });
+        jobs.set(id, ({ bits = 0, error }) => {
+          probe.bits = bits;
+          probe.state = error ? 'new' : 'ready';
+          if (!error) return;
+          console.warn(`Town map ${probe.z}/${probe.x}/${probe.y} failed:`, error);
+          probe.after = performance.now() + 8000;
+        });
         post({ probe: absolute(vectorUrl(probe.z, probe.x, probe.y)), tall: probe.z === SKY_PROBE ? TALL : 0 });
         continue;
       }
       tile.asked = detail;
       jobs.set(id, (built) => {
         if (built.error) {
+          console.warn(`Town ${tile.key} failed:`, built.error);
           tile.asked = tile.have;
           tile.after = performance.now() + 8000;
         } else if (detail > tile.have) {
@@ -168,7 +176,10 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
     const key = `${z}/${x}/${y}`;
     if (!probes.has(key)) probes.set(key, { z, x, y, state: 'new', bits: 0 });
     const probe = probes.get(key);
-    if (probe.state === 'new' && !queue.some((q) => q.probe === probe)) queue.push({ probe, far });
+    if (probe.state === 'new' && !queue.some((q) => q.probe === probe)) {
+      if (performance.now() < (probe.after ?? 0)) waiting = true;
+      else queue.push({ probe, far });
+    }
     return probe.bits;
   }
 
@@ -214,13 +225,14 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
     group,
     blankChart: new THREE.Mesh(nothing, chartOf({})),
     set level(value) { level = value; },
-    get isSettled() { return !jobs.size && !queue.length; },
+    get isSettled() { return !jobs.size && !queue.length && !waiting; },
 
     /** Fetch what stands near some eyes: { dir, altitude } */
     update(eyes, dt) {
       clock += dt;
       if (!workers.length || frame++ % 4) return;
       queue = [];
+      waiting = false;
       const wanted = new Map();
       const want = (x, y, far, detail) => {
         const key = `${x}/${y}`;
@@ -244,7 +256,9 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       for (const { x, y, far, detail } of wanted.values()) {
         const tile = tileFor(x, y);
         tile.used = frame;
-        if (tile.asked < detail && performance.now() >= (tile.after ?? 0)) queue.push({ tile, far, detail });
+        if (tile.asked >= detail) continue;
+        if (performance.now() < (tile.after ?? 0)) waiting = true;
+        else queue.push({ tile, far, detail });
       }
       queue.sort((a, b) => a.far - b.far);
       pump();

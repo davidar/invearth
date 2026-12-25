@@ -168,7 +168,8 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     return { reach, target: t, at: null, version: -1, view: new THREE.Vector4(0, 0, reach, 0), growth: null };
   });
   const flat = new THREE.Camera();
-  const mapUniform = { value: new THREE.Vector3() };
+  const mapUniform = { value: new THREE.Vector4() };
+  const from = new THREE.Vector2();   // the height each map counts from, m
   // For having the maps' shaders ready before there's anything to map
   const charts = new THREE.Group();
   charts.add(city.blankChart, blankTile(new THREE.ShaderMaterial({
@@ -243,7 +244,9 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
         if (!moved && !frame.offline && (frame.index + i * 6) % 12) { /* later */ } else {
           map.at = want;
           map.version = version;
-          mapUniform.value.set(x - want[0], z - want[1], map.reach);
+          const height = terrain.getHeight(frame.view.dir, 0);
+          mapUniform.value.set(x - want[0], z - want[1], map.reach, height);
+          from.setComponent(i, height * 1000);
           const covers = coverageOf(map, frame.ground);
           terrain.survey(mapUniform, mapVertex, mapFragment, covers, (scene) => {
             gpu.renderer.setRenderTarget(map.target);
@@ -266,7 +269,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     uFrame: shared.uFrame, uNoise: shared.uNoise, uExag: { value: 1 }, uHigh: { value: new THREE.Vector3() }, uScale: { value: 1 }, uHeath: { value: 0 },
     uMap0: { value: maps[0].target.textures[0] }, uMap1: { value: maps[1].target.textures[0] },
     uColor0: { value: maps[0].target.textures[1] }, uColor1: { value: maps[1].target.textures[1] },
-    uMapView0: { value: maps[0].view }, uMapView1: { value: maps[1].view },
+    uMapView0: { value: maps[0].view }, uMapView1: { value: maps[1].view }, uMapFrom: { value: from },
   };
   const [domes, tufts] = [[lump(), thicket(34, 0.70), thicket(96, 0.44), bush(17, 32), bush(19, 64, true)], [tuft(7), tuft(13)]].map((all) => all.map((made) => {
     const g = new THREE.BufferGeometry();
@@ -329,7 +332,6 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   const sphere = new THREE.Sphere();
   return {
     group,
-    maps,
     charts: { scene: charts, target: maps[0].target },
     level,
     prepare(frame) {

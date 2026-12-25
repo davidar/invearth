@@ -25,7 +25,7 @@ export const compositeFragment = /* glsl */ `
   uniform float uAirAbove;            // how much of it there is overhead
 #ifndef PANORAMA
   uniform sampler2D uGAlbedo;         // sqrt of colour; a: depth of water, or glow
-  uniform sampler2D uGNormal;         // Earth frame; w: 0..1 water, 2 built, 3 leaves
+  uniform sampler2D uGNormal;         // Earth frame; w: 0..1 water, 2 built, 3 leaves, 3.7 coated glass, 4 clear glass, 5 birds
   uniform sampler2D uGDist;
   uniform sampler2D uSea;             // sideways drift, height (m); distance
   uniform highp sampler2DArray uWaveSlope;
@@ -206,7 +206,7 @@ export const compositeFragment = /* glsl */ `
     // Too small to see from here, their tops and sides stand up into the last light
     float rough = 0.30 * smoothstep(-0.075, 0.015, mu) * exp(-3.0 * max(mu, 0.0));
     light = sqrt(light * light + rough * rough);
-    vec3 sun = pow(sunTransmittance(mu, 7.0), vec3(1.0 + smoothstep(0.03, -0.06, mu)));
+    vec3 sun = pow(sunTransmittance(mu, 7.0), vec3(2.0 - smoothstep(-0.06, 0.03, mu)));
     // By night the same, by the light of the far side
     vec3 from = dayside(d, mu);
     float moonlit = max((dot(from, d) - slope * 2.2 * dot(from, side)) * steep, 0.0);
@@ -269,7 +269,7 @@ export const compositeFragment = /* glsl */ `
   // By night eyes hardly see colours. finalFragment sees to that, but in the hollow world day and
   // night are in one picture, and it can't tell: deserts were mustard, shallow seas emerald
   vec3 nightly(vec3 c, float mu, float t) {
-    float dark = smoothstep(0.02, -0.14, mu) * smoothstep(150.0, 1200.0, t) * smoothstep(0.0, 0.5, uK * R);
+    float dark = (1.0 - smoothstep(-0.14, 0.02, mu)) * smoothstep(150.0, 1200.0, t) * smoothstep(0.0, 0.5, uK * R);
     return mix(c, dot(c, vec3(0.15, 0.60, 0.25)) * vec3(0.72, 0.84, 1.12), 0.65 * dark);
   }
 
@@ -528,7 +528,7 @@ export const compositeFragment = /* glsl */ `
       float far = length(q - ro), d = texelFetch(uGDist, at, 0).r;
       if (d > 0.0 && d < far && d > before - s * 0.1) {
         float kind = texelFetch(uGNormal, at, 0).w;
-        if (kind < 0.011 || kind > 1.5) return vec3(uv, smoothstep(0.0, 0.06, rim) * smoothstep(0.12, 0.02, beyond));
+        if (kind < 0.011 || kind > 1.5) return vec3(uv, smoothstep(0.0, 0.06, rim) * (1.0 - smoothstep(0.02, 0.12, beyond)));
       }
       before = far;
       s *= uMirror > 20 ? 1.38 : uMirror > 10 ? 1.72 : 2.3;
@@ -545,7 +545,9 @@ export const compositeFragment = /* glsl */ `
     vec3 L = toLocal(g, uSun);
     vec2 az = vec2(g.B.z, -g.B.x);
     vec2 arc = az * g.a * R;
-    vec2 at = toGround(arc) - drift * 0.001;
+    // From below the camera, and on the map of the ground: what doesn't come along with us
+    // goes by that
+    vec2 off = toGround(arc) - drift * 0.001, at = uGround.xy + off;
 
     // How much sea this pixel covers: long along the view, narrow across
     float graze = max(abs(dot(rd, g.up)), 0.004);
@@ -554,7 +556,7 @@ export const compositeFragment = /* glsl */ `
     along = length(along) > 1e-5 ? normalize(along) : vec2(1.0, 0.0);
     vec2 dA = toGround(along) * t * pixel / graze;
     vec2 dB = toGround(vec2(-along.y, along.x)) * t * pixel;
-    Waves w = waves(at, dA, dB);
+    Waves w = waves(off, dA, dB);   // adds where we are by itself
     float px = t * pixel / sqrt(graze);
     // Cat's paws: wind is never even, and from high up that's all you see
     float gust = 0.5;
@@ -574,7 +576,7 @@ export const compositeFragment = /* glsl */ `
     w.slope *= mix(1.0, 0.42, harbour);
     w.rough *= mix(1.0, 0.24, harbour);
     w.foam *= 1.0 - harbour;
-    vec2 wake = px < 0.02 ? wakes(uGround.xy + at) * (1.0 - smoothstep(0.006, 0.02, px)) : vec2(0.0);
+    vec2 wake = px < 0.02 ? wakes(at) * (1.0 - smoothstep(0.006, 0.02, px)) : vec2(0.0);
     w.slope *= 1.0 - 0.75 * wake.y;
     w.rough *= 1.0 - 0.6 * wake.y;
 
@@ -591,7 +593,7 @@ export const compositeFragment = /* glsl */ `
 
     // Reflection, softened by the waves too small to see
     float sigma = sqrt(w.rough);
-    float fres = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
+    float fres = 0.02 + 0.98 * pow(max(1.0 - nv, 0.0), 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
     vec3 r = reflect(rd, n);
     r += g.up * (sigma * 0.55 + max(0.02 - dot(r, g.up), 0.0));
     // Tilting a mirror turns what it shows by twice as much; the map of the sky
@@ -616,7 +618,7 @@ export const compositeFragment = /* glsl */ `
     vec2 need = -vec2(dot(h, ex), dot(h, ez)) / hu - slope;
     float s2 = w.rough * 0.5 + 0.00025;
     float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
-    float fh = 0.02 + 0.98 * pow(1.0 - max(dot(L, h), 0.0), 5.0);
+    float fh = 0.02 + 0.98 * pow(max(1.0 - max(dot(L, h), 0.0), 0.0), 5.0);
     float hide = 1.0 / ((1.0 + 0.6 * sigma / max(dot(v, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
     // Across the world it would paint every cloudless coast in metal, above all overhead
     hide *= mix(1.0, mix(0.16, 0.03, clamp(uK * R, 0.0, 1.0)), smoothstep(700.0, 5000.0, t));
@@ -791,6 +793,8 @@ export const compositeFragment = /* glsl */ `
     float near = 1.0 - smoothstep(60.0, 260.0, t);
     float open = 0.5 + 0.5 * dot(nE, g.dir);
     vec3 sky = skyLight(g, normalize(n + g.up * 0.6), 5.0, near) * open;
+    // With the sun high up shade gets a fifth as much light as what's in the sun
+    sky *= 1.0 + 0.9 * near * smoothstep(0.17, 0.50, mu);
     // Not all of it comes straight from the blue: things around throw some back
     sky = mix(sky, dot(sky, vec3(0.25, 0.60, 0.15)) * vec3(1.06, 1.0, 0.92), 0.35);
     vec3 ground = (direct * max(mu, 0.0) / PI + skyLight(g, g.up, 5.0, near)) * 0.11 * (1.0 - open);
@@ -803,7 +807,7 @@ export const compositeFragment = /* glsl */ `
     if (glass > 0.5) {
       // A lantern's panes are clear, those of towers are coated
       float coated = step(surface.w, 3.85);
-      float f = mix(0.05, 0.26, coated) + mix(0.95, 0.74, coated) * pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+      float f = mix(0.05, 0.26, coated) + mix(0.95, 0.74, coated) * pow(max(1.0 - max(dot(n, -rd), 0.0), 0.0), 5.0);
       vec3 h = normalize(L - rd), r = reflect(rd, n);
       vec3 mirrored = skyLight(g, r, 1.0, near);
       if (coated > 0.5) {
@@ -933,7 +937,7 @@ export const compositeFragment = /* glsl */ `
   vec3 sunDisc(vec3 rd, vec3 L) {
     float c = dot(rd, L);
     float d = acos(clamp(c, -1.0, 1.0));
-    float disc = smoothstep(0.0085, 0.0070, d);
+    float disc = 1.0 - smoothstep(0.0070, 0.0085, d);
     return vec3(1.0, 0.93, 0.82) * (disc * 1600.0 + 5.0 * exp(-d * 60.0) + 0.5 * exp(-d * 11.0));
   }
 
@@ -1091,7 +1095,12 @@ export const compositeFragment = /* glsl */ `
       vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h);
       if (direct.r > 1e-4) {
         direct *= mix(1.0, cloudShadow(g, px, windAt(g.dir)), smoothstep(0.0, 0.05, dayAmount(mu)));
-        if (tEnd < 400.0) direct *= castShadow(afloat ? p + g.up * 0.0004 : p, up);
+        if (tEnd < 400.0) {
+          // On a mountainside the facets of the mesh would cast shadows on each other. At the capes
+          // it's fine enough
+          float rough = surface.w == 0.0 ? smoothstep(0.10, 0.45, 1.0 - dot(up, g.up)) * smoothstep(1.6, 4.0, min(distance(p, uLamp[0].xyz), distance(p, uLamp[1].xyz))) : 0.0;
+          direct *= castShadow(p + (afloat ? g.up * 0.0004 : up * rough * clamp(tEnd * 0.007, 0.002, 0.030)), up);
+        }
       }
       vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
       if (icy) photo = albedo = polar(albedo, water, g.dir, px);

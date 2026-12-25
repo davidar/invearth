@@ -66,7 +66,7 @@ export const cityChartVertex = /* glsl */ `
   uniform vec3 uEast;
   uniform vec3 uNorth;
   uniform float uSize;
-  uniform vec3 uMapView;
+  uniform vec4 uMapView;
   uniform vec2 uNudge;
   void main() {
     vec2 at = (aAt / 16384.0 - 0.5) * vec2(uSize, -uSize);

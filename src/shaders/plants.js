@@ -6,15 +6,12 @@ export const mapVertex = /* glsl */ `
   ${bendChunk}
   ${wavesChunk}
   in vec2 aHeight;
-  uniform vec3 uCenter;
-  uniform vec3 uMapView;    // from the middle of the map to the camera, and half its width; km
+  uniform vec4 uMapView;    // from the middle of the map to the camera, half its width, and the height it counts from; km
   out vec2 vUv;
   out float vHeight;
-  out float vFine;
   void main() {
     vUv = uv;
-    vFine = 1.0;
-    vHeight = aHeight.x * 1000.0;
+    vHeight = (aHeight.x - uMapView.w) * 1000.0;
     vec3 q = (modelMatrix * vec4(position, 1.0)).xyz;
     gl_Position = vec4((toGround(q.xz) + uMapView.xy) / uMapView.z, 0.0, 1.0);
   }
@@ -25,7 +22,7 @@ export const mapFragment = /* glsl */ `
   uniform vec3 uWindow;
   in vec2 vUv;
   in float vHeight;
-  layout(location = 0) out vec4 outGround;   // height in m, slant, water
+  layout(location = 0) out vec4 outGround;   // height in m, slant, water. Half floats: hence from near where we are
   layout(location = 1) out vec4 outColor;
   void main() {
     vec4 slope = texture(uSlope, vUv);
@@ -62,6 +59,7 @@ const plantChunk = /* glsl */ `
   uniform sampler2D uColor1;
   uniform vec4 uMapView0;         // middle of the map to the camera, half its width, whether it's there
   uniform vec4 uMapView1;
+  uniform vec2 uMapFrom;          // the heights they count from, m
   uniform float uTime;
   uniform float uCell;            // spacing, km
   uniform vec4 uReachIn;          // fade in and out with distance; km
@@ -107,6 +105,7 @@ const plantChunk = /* glsl */ `
     // Colour averaged over a few metres: single pixels are shadows
     vec3 c = fine ? textureLod(uColor0, uv0, 2.0).rgb : textureLod(uColor1, uv1, 0.5).rgb;
     c *= c;
+    ground.r += fine ? uMapFrom.x : uMapFrom.y;
     if (!isLand(ground)) return false;
 #ifdef GRASS
     // Grass, rank or grazed, where it's green or straw-coloured and not too steep
@@ -118,7 +117,7 @@ const plantChunk = /* glsl */ `
     size = vec3(vec2(mix(0.62, 0.40, near), mix(0.46, 0.34, near)) * grown, 0.0).xyx;
     foot = vec3(at, lift((ground.r - 0.03) * 0.001));
     float dry = hash(id, 7);
-    color = c * mix(vec3(0.66, 0.78, 0.56), vec3(1.25, 1.10, 0.74), dry * dry * smoothstep(0.75, 0.40, rank)) * (0.75 + 0.5 * hash(id, 9));
+    color = c * mix(vec3(0.66, 0.78, 0.56), vec3(1.25, 1.10, 0.74), dry * dry * (1.0 - smoothstep(0.40, 0.75, rank))) * (0.75 + 0.5 * hash(id, 9));
     color = mix(color, c * 0.72, smoothstep(0.10, 0.24, away));
     return true;
 #endif

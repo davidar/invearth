@@ -31,7 +31,7 @@ const AURORA = { pole: new THREE.Vector3(0.0531, 0.9863, 0.1562), top: 285, edge
 /**
  * One frame:
  *   terrain and everything standing on it -> G-buffer, sun -> shadow maps,
- *   clouds (half size) -> composite (all lighting) -> temporal filter
+ *   clouds -> composite (all lighting) -> temporal filter
  *   -> bloom -> grade
  */
 export function createPipeline(renderer, maps, level = 2) {
@@ -119,9 +119,9 @@ export function createPipeline(renderer, maps, level = 2) {
   const size = () => u(new THREE.Vector2());
   const down = pass(downsampleFragment, { uInput: u(null), uSize: size(), uFirst: u(0) });
   const up = pass(upsampleFragment, { uInput: u(null), uSize: size(), uBase: u(null) });
-  const expose = pass(exposureFragment, { uInput: u(null), uSize: size(), uPrevious: u(null), uRate: u(1), uMax: u(1), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
+  const expose = pass(exposureFragment, { uInput: u(null), uSize: size(), uPrevious: u(null), uRate: u(1), uMax: u(1), uShade: u(0), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
   const final = pass(finalFragment, {
-    uInput: u(null), uSize: size(), uBloom: u(null), uBloomSize: size(), uAround: u(null), uAroundSize: size(), uExposure: u(null), uFade: u(1),
+    uInput: u(null), uSize: size(), uBloom: u(null), uBloomSize: size(), uAround: u(null), uAroundSize: size(), uExposure: u(null), uFade: u(1), uNight: u(1),
     uFrameIndex: shared.uFrameIndex, uAspect: u(1),
   });
 
@@ -237,7 +237,7 @@ export function createPipeline(renderer, maps, level = 2) {
     composite.uniforms.uShadowOn.value = on ? 1 : 0;
     if (!on || frame.still || frame.offline) for (const shadow of shadows) shadow.drawn = false;
     if (!on) return;
-    const nearest = 0.22 + 1.1 * frame.clearance + view.altitude * 0.1;
+    const nearest = 0.22 + 1.2 * frame.clearance;
     const texel = (nearest * 2) / shadowSize;
     composite.uniforms.uShadowBias.value.fromArray(CASCADES).multiplyScalar(texel * 2.2);
     land.overrideMaterial = terrain.shadowMaterial;
@@ -559,6 +559,7 @@ export function createPipeline(renderer, maps, level = 2) {
     // Eyes open wide only where it's night. A black sky doesn't count.
     const day = lerp(smoothstep(view.sunAltitude, -14, 8), 0.8, smoothstep(view.altitude, 200, 2500));
     expose.uniforms.uMax.value = lerp(1.7, 0.62, day);
+    expose.uniforms.uShade.value = smoothstep(day, 0.8, 1) * (1 - smoothstep(view.altitude, 60, 200));
     expose.uniforms.uTown.value = (1 - smoothstep(view.sunAltitude, -9, -2)) * (1 - smoothstep(view.altitude, 60, 300));
     expose.uniforms.uHere.value.set(0.5 + Math.atan2(-view.dir.z, view.dir.x) / (2 * Math.PI), 0.5 + Math.asin(view.dir.y) / Math.PI);
     draw(expose, eWrite);
@@ -568,7 +569,8 @@ export function createPipeline(renderer, maps, level = 2) {
     read(final, input, 'uBloom', 'uBloomSize');
     read(final, buffers.ups[3], 'uAround', 'uAroundSize');
     fu.uExposure.value = eWrite.texture;
-    fu.uFade.value = fade * view.exposureBias;
+    fu.uFade.value = fade;
+    fu.uNight.value = 1 - smoothstep(day, 0.8, 1);
     fu.uAspect.value = aspect;
     renderer.setRenderTarget(null);
     renderer.setViewport(0, 0, outWidth, outHeight);
@@ -580,7 +582,6 @@ export function createPipeline(renderer, maps, level = 2) {
     render,
     shared,
     gpu,
-    lighthouses,
     /** What to draw: the terrain, and things standing on it */
     use(ground, others = []) {
       terrain = ground;
@@ -632,6 +633,7 @@ export function createPipeline(renderer, maps, level = 2) {
     set level(value) {
       const next = LEVELS[value];
       thrifty = value < 2;
+      sea.level = value;
       clouds.uniforms.uSteps.value = next.cloudSteps;
       everywhere.uAirSteps.value = next.airSteps;
       composite.uniforms.uMirror.value = next.mirror;

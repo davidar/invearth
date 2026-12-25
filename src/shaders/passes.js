@@ -125,7 +125,7 @@ export const cloudDensityChunk = /* glsl */ `
   }
 `;
 
-/** Volumetric clouds near the camera, half resolution */
+/** Volumetric clouds near the camera, below level 2 at half resolution */
 export const cloudFragment = /* glsl */ `
   ${worldChunk}
   ${skyChunk}
@@ -198,7 +198,7 @@ export const cloudFragment = /* glsl */ `
       // March a little way to the sun
       float tau = 0.0, hop = 0.35;
       float along = 0.0;
-      float dusk = smoothstep(-0.03, -0.12, mu); // from here on it's the glow of the day elsewhere
+      float dusk = 1.0 - smoothstep(-0.12, -0.03, mu); // from here on it's the glow of the day elsewhere
       vec3 sunE = normalize(mix(uSun, dayside(g.dir, mu), dusk));
       for (int k = 0; k < 5; k++) {
         along += hop;
@@ -237,7 +237,7 @@ export const cloudFragment = /* glsl */ `
   }
 `;
 
-export const reprojectChunk = /* glsl */ `
+const reprojectChunk = /* glsl */ `
   uniform mat4 uPrevRigid;     // this frame's local -> last frame's local, if the world is whole
   uniform mat4 uPrevConvex;    // the same, before either is bent
   uniform mat3 uPrevCamRot;
@@ -447,6 +447,7 @@ export const exposureFragment = /* glsl */ `
   uniform sampler2D uPrevious;
   uniform float uRate;
   uniform float uMax;
+  uniform float uShade;     // 1 by day near the ground: where all is in the shade it opens wider
   uniform float uTown;      // whether lights below could be a town's
   uniform sampler2D uNightMap;
   uniform vec2 uHere;       // where we are on it
@@ -463,7 +464,7 @@ export const exposureFragment = /* glsl */ `
       busy += min(light, 1.5) / 64.0;
     }
     float avg = exp(sum / 64.0);
-    float want = clamp(0.40 * pow(1.1 / avg, 0.52), 0.18, uMax);
+    float want = clamp(0.40 * pow(1.1 / avg, 0.52), 0.18, uMax * mix(1.0, clamp(pow(0.055 / avg, 0.9), 1.0, 7.0), uShade));
     // Street lights keep eyes from opening wide, however dark it is between them
     float town = smoothstep(0.08, 0.45, pow(textureLod(uNightMap, uHere, 1.0).r, 2.2));
     want *= mix(1.0, mix(0.40, 0.33, town), uTown * max(smoothstep(0.05, 0.28, busy), town));
@@ -482,6 +483,7 @@ export const finalFragment = /* glsl */ `
   uniform vec2 uAroundSize;
   uniform sampler2D uExposure;
   uniform float uFade;
+  uniform float uNight;          // whether eyes that are wide open see no colours
   uniform float uFrameIndex;
   uniform float uAspect;
   in vec2 vUv;
@@ -521,7 +523,7 @@ export const finalFragment = /* glsl */ `
     c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055) + whole.gba * exposure * 0.015;
     // By night, dim things lose their colour and lean towards blue
     float grey = dot(c, vec3(0.15, 0.60, 0.25));
-    c = mix(c, grey * vec3(0.66, 0.92, 1.55), 0.50 * smoothstep(0.8, 1.6, exposure) * (1.0 - smoothstep(0.01, 0.30, grey)));
+    c = mix(c, grey * vec3(0.66, 0.92, 1.55), 0.50 * uNight * smoothstep(0.8, 1.6, exposure) * (1.0 - smoothstep(0.01, 0.30, grey)));
     // Dodge and burn: eyes adjust to each part of a scene, not to the whole
     float around = dot(within(uAround, vUv, uAroundSize).rgb, vec3(0.2126, 0.7152, 0.0722)) * exposure;
     c *= clamp(pow(max(around, 1e-3) / 0.30, -0.24), 0.5, 1.5);
