@@ -643,7 +643,8 @@ export const compositeFragment = /* glsl */ `
       below = mix(below, mix(vec3(0.085, 0.125, 0.125), vec3(0.130, 0.310, 0.315), warm), 0.85 * smoothstep(0.24, 0.62, milk));
     }
     vec3 tint = mix(photo, below, churned);
-    tint = mix(min(tint, vec3(0.020, 0.036, 0.036)), tint, warm);
+    float most = max(tint.r, max(tint.g, tint.b)) / 0.045;
+    tint *= mix(inversesqrt(1.0 + most * most), 1.0, warm);   // as a whole: colours that hit a limit one by one leave contour lines
     // Out at sea, trust the photograph only where it's plainly a lagoon
     vec3 deep = openSea(g.dir, px);
     tint = mix(tint, deep, offing * (1.0 - lagoon * smoothstep(0.045, 0.12, photo.g)));
@@ -651,6 +652,13 @@ export const compositeFragment = /* glsl */ `
     float deeper = smoothstep(1.0, 7.0, depth);
     tint.b = max(tint.b, tint.g * mix(0.72, 1.12, deeper));
     tint.r = min(tint.r, tint.g * mix(0.95, 0.35, deeper));
+    // Every river and lake has a colour of its own, which the photograph knows: milky, brown or black.
+    // Much of what's grey in it is the sky of that day, and we have our own
+    if (inland) {
+      tint = (photo - 0.6 * min(photo.r, photo.b)) / (1.0 + 0.8 * photo.g);
+      tint.g = max(tint.g, 0.5 * (tint.r + tint.b) * (1.0 - smoothstep(0.04, 0.12, photo.r))); // black, not purple
+      deep *= 0.2;
+    }
     vec3 body = nightly(max(tint * 0.85, deep), mu, t);
     vec3 color = body / PI * direct * max(mu, 0.0) + body * dome;
     // Sun through the crests
@@ -669,6 +677,7 @@ export const compositeFragment = /* glsl */ `
       surf = surf * (0.52 + 0.62 * roller) + (1.0 - smoothstep(0.0, 1.2 + 1.5 * roller, depth + ragged * 1.6 - 0.4)) * (0.30 + 0.35 * ragged)
         * (1.0 - smoothstep(0.015, 0.07, px));
     }
+    if (inland) surf = smoothstep(0.20, 0.62, min(photo.r, photo.b)); // rapids
     surf += wake.x;
     float amount = clamp(w.foam * 1.1 * calm + surf, 0.0, 1.0);
     if (amount > 0.01) {

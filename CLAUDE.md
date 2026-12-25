@@ -120,8 +120,14 @@ Notes
   shaders/terrain.js), and looks like the photograph further uphill
 - Elevation data smear steep banks out over the water below. So rivers and lakes are lowered to the lowest
   water close by and raised again (`settle()`, after which waterfalls are where they were), and banks begin
-  a facet of the mesh behind the shore (`embank()`). Both look across a tile's edge, or there'd be steps.
+  a facet of the mesh behind the shore (`embank()`). Where that lowered the water a little, in towns above
+  all, the banks come down with it, or the Seine would run in a canyon. What's tidal is decided on a
+  shallower tile (`tides()`): one tile alone sees too little of a river, and takes a bridge for a sandbank.
+  All of it looks across a tile's edge, or there'd be steps.
   Slope maps say how much is water, and in the last channel whether that's the sea, or falls (`FALLS`)
+- Every river and lake has the colour it has in the photograph, less the grey of that day's sky, and what's
+  white there is rapids (`inland` in `shadeSea()`). By the coasts the photograph's brightness is limited as
+  a whole, never colour by colour, or there are contour lines on the water
 - Near the capes steep ground is painted as bare rock, fading out along the coast (`ROCKY`). Never
   decide such things by the tile: they'd change along its edges
 - Below level 2 a tile is drawn with every second, fourth or eighth row of its mesh where that's off
