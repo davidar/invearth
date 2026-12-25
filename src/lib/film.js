@@ -147,7 +147,7 @@ const fov = spline([
 const homeLook = {
   heading: spline([[0, -14], [10, -12], [18, -8], [21.5, -6], [24.5, -2], [31, 4], [34, 8]]),
   pitch: spline([[0, -89], [5, -87], [10, -80], [14, -68], [18, -48], [21.5, -27], [24.5, -11], [27.5, -3], [32, 1], [34, 1]]),
-  aim: spline([[0, 0], [24, 0], [32, 1], [36, 1]]),
+  aim: (t) => smootherstep(t, 23, 32.5),
   aside: spline([[0, 0], [31, 3], [36, 6], [40, 5], [43.2, 1.5], [47, -7], [CUES.lift, -11], [58, -10], [66, -5], [CUES.closed, 0], [104, 0]]),
   above: spline([[0, 0], [31, 0], [36, -1], [40, 2], [43.2, 3], [47, 4], [CUES.lift, 4], [54, 6.5], [58, 9.5], [62, 17], [66, 25], [70, 32], [CUES.closed, 35.5], [81, 35.5],
     [92, 0], [96, -4], [104, -6]]),
@@ -157,8 +157,8 @@ const awayLook = {
   heading: spline([[150, 180], [171, 180], [CUES.night, 182], [182, 200], [188, 224], [195, 252], [LAST, 280]]),
   pitch: spline([[150, -89], [160, -88], [165, -75], [170, -55], [CUES.night, -33], [183, -12], [186.5, -4], [200, 14], [204, 20], [206, 30],
     [208, 45], [210, 59], [212, 73], [214, 85], [216, 92.5], [219, 96], [LAST, 96.5]]),
-  aim: spline([[150, 0], [174, 0], [185, 1], [LAST, 1]]),
-  hold: spline([[150, 0], [174, 0], [185, 1], [201, 1], [205, 0], [LAST, 0]]), // the same for the pitch alone
+  aim: (t) => smootherstep(t, 173, 186),
+  hold: (t) => smootherstep(t, 173, 186) - smootherstep(t, 200.4, 206), // the same for the pitch alone
   aside: spline([[150, 0], [180, 2], [CUES.land, 8], [197, 9], [CUES.up, 7], [209, 0], [LAST, 0]]),
   above: spline([[150, 0], [180, 0], [CUES.land, 7], [197, 11], [CUES.up, 17], [207, 30], [LAST, 30]]),
   // Over to the middle of Australia, once we look past the point overhead
@@ -218,11 +218,11 @@ function bearingTo(site, view, height = site.ground + site.light.height) {
 
 function lookFrom(look, site, t, view, target) {
   const to = bearingTo(site, view);
-  const w = clamp(look.aim(t), 0, 1);
+  const w = look.aim(t);
   let turn = to.heading + look.aside(t) * DEG - look.heading(t) * DEG;
   turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI;
   const heading = look.heading(t) * DEG + turn * w;
-  const pitch = lerp(look.pitch(t) * DEG, to.pitch + look.above(t) * DEG, look.hold ? clamp(look.hold(t), 0, 1) : w);
+  const pitch = lerp(look.pitch(t) * DEG, to.pitch + look.above(t) * DEG, look.hold ? look.hold(t) : w);
   target.setFromEuler(new THREE.Euler(pitch, -heading, 0, 'YXZ'));
   if (look.slide) target.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), look.slide(t) * DEG));
   return target;
