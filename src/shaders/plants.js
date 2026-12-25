@@ -81,6 +81,10 @@ const plantChunk = /* glsl */ `
     return float(h >> 8) / 16777216.0;
   }
 
+  // From the camera's place on the map to the map's own. Whatever differs from plant to plant
+  // goes by this, or bushes would grow and shrink as we pass
+  vec2 onMap(vec2 at) { return at - aBlock.xy + aBlock.zw * uCell; }
+
   // Where a plant stands and what it's like. Returns false if nothing grows.
   bool grow(out vec3 foot, out vec3 size, out vec3 color, out float seed) {
     ivec2 cell = ivec2(gl_InstanceID % BLOCK, gl_InstanceID / BLOCK % BLOCK), id = ivec2(aBlock.zw) + cell;
@@ -119,11 +123,11 @@ const plantChunk = /* glsl */ `
     return true;
 #endif
     if (hash(id, 4) > bushChance(c, ground.g)) return false;
-    float patch_ = 0.5 + 0.5 * sin(at.x * 21.0 + aBlock.z * uCell * 21.0) * sin(at.y * 17.0 + aBlock.w * uCell * 17.0);
+    vec2 wave = sin(onMap(at) * vec2(21.0, 17.0));
     float big = hash(id, 5);
     big = 0.55 + 0.75 * big * big;
     float wide = uCell * 1000.0 * big * 1.05;
-    float tall = mix(2.0, 3.6, patch_) * (0.7 + 0.5 * big) * (1.0 - 0.45 * smoothstep(0.2, 0.8, ground.g));
+    float tall = mix(2.0, 3.6, 0.5 + 0.5 * wave.x * wave.y) * (0.7 + 0.5 * big) * (1.0 - 0.45 * smoothstep(0.2, 0.8, ground.g));
     size = vec3(wide, max(tall, wide * 0.66), wide * (0.8 + 0.4 * hash(id, 6)));
     foot = vec3(at, lift((ground.r - 0.25 - ground.g * wide * 0.4) * 0.001));
     // The photograph has the canopy's own shade in it; leaves are lighter
@@ -164,7 +168,8 @@ export const plantVertex = /* glsl */ `
     if (!grow(foot, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vec3 p = pose(position, seed);
     // Wind leans on the crowns
-    float sway = 0.05 * p.y * sin(uTime * 1.9 + seed * 20.0 + foot.x * 60.0) * size.y;
+    vec2 spot = onMap(foot.xy);
+    float sway = 0.05 * p.y * sin(uTime * 1.9 + seed * 20.0 + spot.x * 60.0) * size.y;
     vec3 m = p * size;
 #ifdef GRASS
     sway *= 5.0;
@@ -178,7 +183,7 @@ export const plantVertex = /* glsl */ `
     m.xz += sway;
 #ifndef GRASS
     // Twigs stir on their own, as gusts pass over
-    float gust = 0.35 + 0.65 * smoothstep(-0.2, 1.0, sin(uTime * 0.8 + (foot.x + aBlock.z * uCell) * 34.0) * sin(uTime * 0.47 + (foot.y + aBlock.w * uCell) * 41.0));
+    float gust = 0.35 + 0.65 * smoothstep(-0.2, 1.0, sin(uTime * 0.8 + spot.x * 34.0) * sin(uTime * 0.47 + spot.y * 41.0));
     m += step(0.0, aTwig.z) * aTwig.x * gust * 0.05 * sin(uTime * vec3(4.1, 5.3, 3.7) + aTwig.z * vec3(50.0, 31.0, 71.0) + seed * 40.0) * vec3(1.0, 0.5, 1.0);
 #endif
     vLeaf = m + seed * 71.0;
