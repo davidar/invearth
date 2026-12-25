@@ -5,6 +5,7 @@ import { terrainVertex, terrainFragment, ROCKY } from '../shaders/terrain.js';
 import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
 import { photoTexture, release, sentOff } from './gpu.js';
+import { cell, sample } from './grid.js';
 
 const MIN_ZOOM = 3;
 const IMAGE_ZOOM = 18;       // the sharpest photographs there are
@@ -34,11 +35,11 @@ const PACE = 3;              // frames from one choice of tiles to the next
 const SURVEYED = 6;          // km around us that plants are mapped in, in view or not
 const SEGMENTS = 64;
 const ROW = SEGMENTS + 1;
-export const NOISE_PERIOD = 8; // km; matches the shaders
+const NOISE_PERIOD = 8; // km; matches the shaders
 
 /** How much taller than life the land is drawn. True to life near the ground. */
 export function exaggeration(altitude) {
-  const t = THREE.MathUtils.clamp(Math.log(altitude / 0.5) / Math.log(9 / 0.5), 0, 1);
+  const t = THREE.MathUtils.clamp(Math.log(Math.max(altitude, 1e-3) / 0.5) / Math.log(9 / 0.5), 0, 1);
   return 1 + 2 * t * t * (3 - 2 * t);
 }
 const LIFT_FADE = 1.4;
@@ -289,14 +290,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     const y0 = Math.floor(py) - 2;
     const n = Math.ceil(scale) + 6;
     const data = new Float32Array(n * n);
-    // Beyond the tile its rim goes on
-    const inside = [Math.max(0, -x0), Math.min(n, from.n - x0)];
-    for (let j = 0; j < n; j++) {
-      const row = Math.min(from.n - 1, Math.max(0, y0 + j)) * from.n;
-      data.fill(from.base[row], j * n, j * n + inside[0]);
-      data.set(from.base.subarray(row + x0 + inside[0], row + x0 + inside[1]), j * n + inside[0]);
-      data.fill(from.base[row + from.n - 1], j * n + inside[1], (j + 1) * n);
-    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) data[j * n + i] = cell(from.base, from.n, x0 + i, y0 + j);
     return { data, n, x0: px - x0, y0: py - y0, scale };
   }
 
@@ -558,13 +552,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         const y = Math.floor(my * count);
         const tile = tiles.get(`${z}/${x}/${y}`);
         if (tile?.grid) {
-          return lift(Math.max(0, sampleGrid(tile.grid, tile.n, mx * count - x, my * count - y)), exaggeration(altitude));
+          return lift(Math.max(0, sample(tile.grid, tile.n, mx * count - x, my * count - y)), exaggeration(altitude));
         }
       }
       return 0;
     },
-
-    dispose() { for (const worker of workers) worker.terminate(); },
   };
 }
 
@@ -584,19 +576,6 @@ function windowOf(tile, from, window) {
 const local = new THREE.Vector3();
 const eye = new THREE.Vector3();
 const sphere = new THREE.Sphere();
-
-function sampleGrid(grid, n, u, v) {
-  const x = Math.min(n - 1, Math.max(0, u * n - 0.5));
-  const y = Math.min(n - 1, Math.max(0, v * n - 0.5));
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  const x1 = Math.min(n - 1, x0 + 1);
-  const y1 = Math.min(n - 1, y0 + 1);
-  const fx = x - x0;
-  const fy = y - y0;
-  return (grid[y0 * n + x0] * (1 - fx) + grid[y0 * n + x1] * fx) * (1 - fy)
-       + (grid[y1 * n + x0] * (1 - fx) + grid[y1 * n + x1] * fx) * fy;
-}
 
 // Every tile has the same topology: a grid with a skirt around the edge. The
 // same with every second, fourth and eighth row follows in the index.
@@ -649,7 +628,7 @@ export function blankTile(material) {
 function createShadowMaterial(shared) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    uniforms: { ...shared, uCenter: { value: new THREE.Vector3() } },
+    uniforms: { ...shared },
     vertexShader: /* glsl */ `
       ${bendChunk}
       ${liftChunk}

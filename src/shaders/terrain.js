@@ -113,14 +113,15 @@ export const terrainFragment = /* glsl */ `
       albedo = mix(before, albedo, vFine);
       slope = mix(texture(uParentSlope, uv), slope, vFine);
     }
+    vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
     // Slopes that lay in shadow that day are nearly black in the photographs, or
-    // pure green. No land is
-    albedo += vec3(0.0125, 0.0150, 0.0090) * (1.0 - smoothstep(0.0, 0.030, dot(albedo, vec3(0.3, 0.6, 0.1)))) * (1.0 - slope.b);
+    // pure green. No land is, least of all where it's steep
+    float shaded = smoothstep(0.08, 0.40, dot(s, s) / (9.0 - 8.0 * min(dot(s, s), 1.0)));
+    albedo += vec3(0.0125, 0.0150, 0.0090) * mix(1.0, 2.3, shaded) * (1.0 - smoothstep(0.0, mix(0.030, 0.056, shaded), dot(albedo, vec3(0.3, 0.6, 0.1)))) * (1.0 - slope.b);
     albedo = mix(natural(albedo), albedo, slope.b);
     // Snow that lay in the shade is blue in them. It's white, and we have shadows of our own
     float cold = smoothstep(0.72, 0.92, albedo.b / (albedo.g + 0.002)) * smoothstep(0.02, 0.12, (max(albedo.b, albedo.g) - albedo.r) / (albedo.r + albedo.g + albedo.b + 0.002));
     albedo = mix(albedo, dot(albedo, vec3(0.30, 0.55, 0.15)) * vec3(1.32, 1.28, 1.24), cold * smoothstep(1.0, 1.8, vHeight) * (1.0 - slope.b));
-    vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
     vec3 n = vec3(s, sqrt(max(1.0 - dot(s, s), 0.02)));
     n.xy *= liftSlope(vHeight) / 3.0;   // slopes are stored at three times life
     vec3 normal = normalize(east * n.x + north * n.y + dir * n.z);
@@ -165,8 +166,11 @@ export const terrainFragment = /* glsl */ `
       // gives way to another
       const float MEAN = 0.45;
       relief = ((coarse.g - MEAN) * 1.2 + (grain.g - MEAN) * 0.30) * 0.0006;
-      // Our cliffs reach a little further out than those in the photograph, which has sea there
-      float marine = smoothstep(0.02, 0.20, (albedo.b - albedo.r) / (albedo.b + albedo.r + 0.01)) * bare * (1.0 - smoothstep(0.0, 0.05, water));
+      // Our cliffs reach a little further out than those in the photograph, which has sea there, or
+      // surf. White on top of Cape Otway is a path, though
+      float warmth = (albedo.r - albedo.b) / (albedo.r + albedo.b + 0.01);
+      float surfy = smoothstep(0.20, 0.38, albedo.b) * (1.0 - smoothstep(0.06, 0.14, warmth)) * (1.0 - smoothstep(0.7, 0.9, uBeds) * smoothstep(0.012, 0.030, vHeight));
+      float marine = max(smoothstep(0.02, 0.20, -warmth), surfy) * bare * (1.0 - smoothstep(0.0, 0.05, water));
       albedo = mix(albedo, vec3(0.062, 0.078, 0.034) * (0.55 + coarse.g), marine * close);
       if (steep < 0.99) {
         // Turf: rank tussocks, grazed lawns between them, and paler, drier spots
@@ -192,7 +196,7 @@ export const terrainFragment = /* glsl */ `
         vec3 rock = uRock.rgb * mix(vec3(0.62, 0.60, 0.60), vec3(1.30, 1.18, 1.04), smoothstep(0.30, 0.72, patches.g + (beds - 0.5) * 0.40 + (crag.r - 0.5) * 0.35));
         rock *= 0.45 + 1.0 * smoothstep(0.25, 0.80, hollow) * (0.72 + 0.4 * beds);
         // Lava cracks into columns as it cools. Between two flows lies rubble, baked red
-        float lava = uBeds > 0.0 ? smoothstep(0.9, 0.7, uBeds) * smoothstep(0.22, 0.42, slant) : 0.0, columns = 0.0;
+        float lava = uBeds > 0.0 ? (1.0 - smoothstep(0.7, 0.9, uBeds)) * smoothstep(0.22, 0.42, slant) : 0.0, columns = 0.0;
         if (lava > 0.0) {
           vec4 bundle = texture(uNoise, (ground + dir * vHeight * 0.07) / 0.0135);
           vec4 column = texture(uNoise, (ground + dir * vHeight * 0.04) / 0.0044);

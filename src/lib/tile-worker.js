@@ -2,6 +2,7 @@ import { SITES, sculpt, toSite } from './sites.js';
 import { drawStreets } from './streets.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
+import { sample } from './grid.js';
 
 /**
  * Turns one map tile into something ready to upload: decodes the elevation,
@@ -374,7 +375,8 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, s
   for (let j = SEGMENTS; j > 0; j--) rim(0, j);
 
   let peak = 0;
-  for (let i = 0; i < grid.length; i++) if (grid[i] > peak) peak = grid[i];
+  for (const h of grid) if (h > peak) peak = h;
+  for (const h of heights) if (h > peak) peak = h;
   return { positions, heights, slope, grid, base, n, peak, rough: [2, 4, 8].map((step) => roughness(at, step) + (width * step / SEGMENTS) ** 2 / (8 * R)), wet: water.includes(1), mapped: !!mapped, plots };
 }
 
@@ -463,20 +465,6 @@ function offshore(water, n, spacing) {
   }
   for (let i = 0; i < d.length; i++) d[i] *= spacing;
   return d;
-}
-
-/** Bilinear; pixel centres sit at (i + 0.5) / n */
-function sample(grid, n, u, v) {
-  const x = Math.min(n - 1, Math.max(0, u * n - 0.5));
-  const y = Math.min(n - 1, Math.max(0, v * n - 0.5));
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  const x1 = Math.min(n - 1, x0 + 1);
-  const y1 = Math.min(n - 1, y0 + 1);
-  const fx = x - x0;
-  const fy = y - y0;
-  return (grid[y0 * n + x0] * (1 - fx) + grid[y0 * n + x1] * fx) * (1 - fy)
-       + (grid[y1 * n + x0] * (1 - fx) + grid[y1 * n + x1] * fx) * fy;
 }
 
 /** Bicubic, from a piece of a shallower tile's heights */
