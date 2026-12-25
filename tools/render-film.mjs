@@ -15,6 +15,8 @@
  * It works in short stretches kept in the work folder. Run it again after an
  * interruption and it goes on where it stopped; delete them to start afresh,
  * as after any change to the code: it can't tell that they're out of date.
+ * Once they're there, run it with SHRINK=1920x1080 and another MBPS for a smaller
+ * film out of the same ones.
  */
 import { createRequire } from 'module';
 import { spawn } from 'child_process';
@@ -24,7 +26,7 @@ import path from 'path';
 const { chromium } = createRequire(process.env.PLAYWRIGHT ?? import.meta.url)('playwright-core');
 const [, , work, out, size = '1920x1080', rate = '30'] = process.argv;
 if (!work || !out) { console.log('node tools/render-film.mjs <work-dir> <out.mp4> [WxH] [fps]'); process.exit(1); }
-const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
+const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', SHRINK = '', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
 const [width, height] = size.split('x').map(Number);
 const fps = Number(rate);
 const moments = Number(MOMENTS);
@@ -164,7 +166,8 @@ await Promise.all(pages.map(async (page) => {
 const list = path.join(work, 'film.txt');
 writeFileSync(list, stretches.map(({ file }) => `file '${path.resolve(file)}'\n`).join(''));
 const picture = ['-f', 'concat', '-safe', '0', '-i', list];
-const codec = ['-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', `${MBPS}M`,
+const codec = [...(SHRINK ? ['-vf', `scale=${SHRINK.replace('x', ':')}:flags=lanczos+accurate_rnd+full_chroma_int`] : []),
+  '-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', `${MBPS}M`,
   '-maxrate', `${Number(MBPS) * 2.5}M`, '-bufsize', `${Number(MBPS) * 4}M`,
   '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
   '-passlogfile', path.join(work, 'pass')];
