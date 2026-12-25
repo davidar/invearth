@@ -369,7 +369,8 @@ export const compositeFragment = /* glsl */ `
     return w;
   }
 
-  // Lace: what foam looks like once it has spread out
+  // Lace: what foam looks like once it has spread out. Thick in the middle, and
+  // at its edges thin and full of holes
   float lace(vec2 g, float amount, float px) {
     // Three sizes of it, each turned against the last: one would show its repeats
     const mat2 TURN = mat2(0.788, 0.616, -0.616, 0.788);
@@ -383,9 +384,12 @@ export const compositeFragment = /* glsl */ `
     float b = textureLod(uNoise, vec3(q.x / 13.7, now * 1.7, q.y / 13.7), log2(max(m / 13.7, 1.0))).g;
     q = TURN * q;
     float c = textureLod(uNoise, vec3(q.x / 4.9, now * 2.6, q.y / 4.9), log2(max(m / 4.9, 1.0))).b;
-    float t = broad.g * 0.20 + a * 0.32 + b * 0.30 + c * 0.18;
-    float soft = 0.075 + 0.20 * smoothstep(0.1, 2.5, px * 1000.0);
-    return smoothstep(-soft, soft, t - 0.96 + amount * 0.72) * min(amount * 2.0, 1.0);
+    q = TURN * q + (c - 0.5) * 1.2;
+    float strings = 1.0 - abs(2.0 * textureLod(uNoise, vec3(q.x / 2.3, now * 4.0, q.y / 2.3), log2(max(m / 2.3, 1.0))).g - 1.0);
+    float t = broad.g * 0.18 + a * 0.29 + b * 0.27 + c * 0.16 + strings * 0.10;
+    float soft = 0.05 + 0.20 * smoothstep(0.1, 2.5, px * 1000.0), over = t - 0.98 + amount * 0.62;
+    float thick = smoothstep(0.02, 0.26, over);
+    return smoothstep(-soft, soft, over - 0.20 * (1.0 - strings) * (1.0 - thick)) * mix(0.34, 1.0, thick) * min(amount * 2.0, 1.0);
   }
 
   // Churned water behind ships: a white lane, and the two arms of the wake
@@ -566,7 +570,7 @@ export const compositeFragment = /* glsl */ `
     float amount = clamp(w.foam * 1.1 * calm + surf, 0.0, 1.0);
     if (amount > 0.01) {
       float detail = 1.0 - smoothstep(0.0025, 0.012, px);
-      float cover = mix(amount * amount * 0.8, lace(at, amount, px), detail);
+      float cover = mix(amount * amount * 0.68, lace(at, amount, px), detail);
       // Fresh foam is white; as it thins, the water shows through
       vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g)));
       vec3 foam = white / PI * direct * max(dot(normalize(n + g.up), L), 0.0) + white * dome;

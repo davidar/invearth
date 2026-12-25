@@ -197,8 +197,9 @@ export function sculpt(site, x, y, dem) {
       // Boulders at the foot, a steep face with ledges, a rounded lip
       const face = 0.72 * smooth((f - 0.12) / 0.84) + 0.28 * Math.max(0, f - 0.12) / 0.88;
       const ledge = 0.034 * smooth(0.5 + 1.1 * noise(x / 19 + 7, y / 19)) * Math.sin(face * 19 + 5 * noise(x / 41, y / 41)) * Math.sin(Math.PI * face);
-      h = 1.0 + (plateau - 4.4) * (0.07 * Math.min(1, f / 0.2) + 0.93 * face + ledge)
-        + (1 - face) * 2.2 * Math.max(0, fbm(x / 9, y / 9, 2));
+      // It comes out of the water at a slope that the mesh can follow: a step would give it teeth
+      h = 1.0 - 1.6 * Math.exp(-toWater / 2.4) + (plateau - 4.4) * (0.07 * Math.min(1, f / 0.2) + 0.93 * face + ledge)
+        + (1 - face) * (1 - Math.exp(-toWater / 2.4)) * 2.2 * Math.max(0, fbm(x / 9, y / 9, 2));
     }
   }
   for (const [rx, ry, r, top] of site.reefs) {
