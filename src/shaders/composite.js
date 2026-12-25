@@ -479,8 +479,10 @@ export const compositeFragment = /* glsl */ `
       vec3 c = (q - ro) * uCamRot;
       if (c.z > -1e-5) break;
       vec2 uv = 0.5 - 0.5 * c.xy / (c.z * uTan);
-      vec2 rim = min(uv, 1.0 - uv);
-      if (min(rim.x, rim.y) < 0.0) break;
+      // A ripple can send it past the sides of the picture, where it goes on much the same
+      float beyond = max(-uv.x, uv.x - 1.0), rim = min(uv.y, 1.0 - uv.y);
+      if (beyond > 0.12 || rim < 0.0) break;
+      uv.x = 1.0 - abs(1.0 - abs(uv.x));
       ivec2 at = ivec2(uv * uResolution);
       float far = length(q - ro), d = texelFetch(uGDist, at, 0).r;
       if (d > 0.0 && d < far && d > before - s * 0.1) {
@@ -493,7 +495,7 @@ export const compositeFragment = /* glsl */ `
           vec3 color = albedo * (SUN * sunTransmittance(mu, g.h) * max(dot(surface.xyz, uSun), 0.0) / PI * 0.8 + skyLight(g, g.up, 5.0, 1.0) * 0.7);
           if (surface.w > 1.5) color += albedo * a.a * 24.0;
           else if (mu < 0.10) color += cityLights(g, albedo, max(d * pixel * 2.0, 0.002), a.a) * (1.0 - smoothstep(-0.06, 0.10, mu));
-          return vec4(color, smoothstep(0.0, 0.06, min(rim.x, rim.y)));
+          return vec4(color, smoothstep(0.0, 0.06, rim) * smoothstep(0.12, 0.02, beyond));
         }
       }
       before = far;
