@@ -112,7 +112,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uPrevAlt: u(0), uPrevK: u(0), uPrevTan: u(new THREE.Vector2()), uReset: u(1),
     uSizeBefore: u(new THREE.Vector2(1, 1)), uCloudSizeBefore: u(new THREE.Vector2(1, 1)),
   };
-  const taa = pass(taaFragment, { ...shared, ...past, uCurrent: u(null), uChance: u(new THREE.Vector3()), uHistory: u(null), uFresh: u(0) });
+  const taa = pass(taaFragment, { ...shared, ...past, uCurrent: u(null), uBefore: u(null), uChance: u(new THREE.Vector3()), uHistory: u(null), uFresh: u(0) });
   const settle = pass(cloudFilterFragment, {
     ...shared, ...past, uLight: u(null), uDepth: u(null), uLightBefore: u(null), uDepthBefore: u(null),
   });
@@ -122,7 +122,7 @@ export function createPipeline(renderer, maps, level = 2) {
   const expose = pass(exposureFragment, { uInput: u(null), uSize: size(), uPrevious: u(null), uRate: u(1), uMax: u(1), uShade: u(0), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
   const final = pass(finalFragment, {
     uInput: u(null), uSize: size(), uBloom: u(null), uBloomSize: size(), uAround: u(null), uAroundSize: size(), uExposure: u(null), uFade: u(1), uNight: u(1),
-    uFrameIndex: shared.uFrameIndex, uAspect: u(1),
+    ...shared, ...past, uCurrent: u(null), uShutter: u(0), uTurned: u(null), uAspect: u(1),
   });
 
   // Several moments blended into one, for rendering video
@@ -151,7 +151,7 @@ export function createPipeline(renderer, maps, level = 2) {
       t.scissorTest = true;
     };
     const { gbuffer, skies, seas, lit, history, downs, ups } = buffers;
-    for (const t of [gbuffer, seas, lit, ...history]) use(t, w, h);
+    for (const t of [gbuffer, seas, ...lit, ...history]) use(t, w, h);
     for (const t of skies) use(t, Math.ceil(w * cloudScale), Math.ceil(h * cloudScale));
     for (const chain of [downs, ups]) chain.forEach((t, i) => use(t, Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1))));
     shared.uResolution.value.set(w, h);
@@ -159,8 +159,8 @@ export function createPipeline(renderer, maps, level = 2) {
   }
   function allocate(W, H) {
     if (buffers) {
-      last ??= { sky: buffers.skies[1 + (frameIndex + 1) % 2], picture: buffers.history[(frameIndex + 1) % 2] };
-      for (const b of buffers.all) if (b !== last.sky && b !== last.picture) b.dispose();
+      last ??= { sky: buffers.skies[1 + (frameIndex + 1) % 2], picture: buffers.history[(frameIndex + 1) % 2], lit: buffers.lit[frameIndex % 2] };
+      for (const b of buffers.all) if (!Object.values(last).includes(b)) b.dispose();
     }
     whole = [W, H];
     const sharp = { minFilter: NearestFilter, magFilter: NearestFilter };
@@ -174,7 +174,7 @@ export function createPipeline(renderer, maps, level = 2) {
       return t;
     });
     const seas = target(W, H, { type, depthBuffer: true, ...sharp });
-    const lit = target(W, H, { type, ...sharp });
+    const lit = [target(W, H, { type, ...sharp }), target(W, H, { type, ...sharp })]; // now and before
     const history = [target(W, H), target(W, H)];
     const downs = [];
     const ups = [];
@@ -183,7 +183,7 @@ export function createPipeline(renderer, maps, level = 2) {
       downs.push(target(...size));
       if (i < BLOOM_LEVELS - 1) ups.push(target(...size));
     }
-    buffers = { gbuffer, skies, seas, lit, history, downs, ups, all: [gbuffer, ...skies, seas, lit, ...history, ...downs, ...ups] };
+    buffers = { gbuffer, skies, seas, lit, history, downs, ups, all: [gbuffer, ...skies, seas, ...lit, ...history, ...downs, ...ups] };
   }
 
   // --- per-frame state ---
@@ -387,7 +387,7 @@ export function createPipeline(renderer, maps, level = 2) {
     if (!previous || cut) past.uReset.value = 1;
   }
 
-  function render(view, { time, dt, fade = 1, cut = false, offline = false, blend = null, groundHeight = 0, outWidth, outHeight }) {
+  function render(view, { time, dt, fade = 1, cut = false, offline = false, blend = null, filming = false, groundHeight = 0, outWidth, outHeight }) {
     frameIndex++;
     const { k } = view;
     const aspect = width / height;
@@ -490,7 +490,8 @@ export function createPipeline(renderer, maps, level = 2) {
     const sees = (Math.acos(1 / (1 + view.altitude * round)) + Math.acos(1 / (1 + AURORA.top * round))) / round;
     const off = EARTH_RADIUS * (AURORA.edge - Math.asin(Math.min(1, Math.abs(view.dir.dot(AURORA.pole)))));
     cu.uAurora.value = off < sees ? 1 : 0;
-    draw(composite, buffers.lit);
+    const lit = buffers.lit[frameIndex % 2];
+    draw(composite, lit);
     if (canAdd()) {
       traffic.uniforms.uGDist.value = dist;
       traffic.uniforms.uCloudLight.value = skyNow.textures[0];
@@ -499,7 +500,8 @@ export function createPipeline(renderer, maps, level = 2) {
 
     const tu = taa.uniforms;
     const [old, write] = [last?.picture ?? buffers.history[frameIndex & 1], buffers.history[1 - (frameIndex & 1)]];
-    tu.uCurrent.value = buffers.lit.texture;
+    tu.uCurrent.value = lit.texture;
+    tu.uBefore.value = (last?.lit ?? buffers.lit[1 - frameIndex % 2]).texture;
     tu.uHistory.value = old.texture;
     tu.uFresh.value = blend ? 0.3 : 0;
     if (!composite.uniforms.uMirror.value) tu.uChance.value.set(0, 0, 0);
@@ -508,8 +510,10 @@ export function createPipeline(renderer, maps, level = 2) {
     draw(taa, write);
     last?.sky.dispose();
     last?.picture.dispose();
+    last?.lit.dispose();
     last = null;
-    adapt ||= past.uReset.value === 1;
+    const afresh = past.uReset.value === 1;
+    adapt ||= afresh;
     past.uReset.value = 0;
     previous = {
       dir: view.dir.clone(), rotation: rotation.clone(), camRot: shared.uCamRot.value.clone(),
@@ -573,6 +577,9 @@ export function createPipeline(renderer, maps, level = 2) {
     fu.uFade.value = fade;
     fu.uNight.value = 1 - smoothstep(day, 0.8, 1);
     fu.uAspect.value = aspect;
+    fu.uCurrent.value = lit.texture;
+    fu.uShutter.value = afresh || blend ? 0 : 0.5;     // for video there are many moments in a frame already
+    fu.uTurned.value = (filming ? past.uPrevCamRot : shared.uCamRot).value;
     renderer.setRenderTarget(null);
     renderer.setViewport(0, 0, outWidth, outHeight);
     draw(final, null);

@@ -251,8 +251,8 @@ const reprojectChunk = /* glsl */ `
   uniform float uPrevK;
   uniform vec2 uPrevTan;
 
-  // Where something now at p, t away, was on the screen last frame
-  bool before(vec3 p, float t, out vec2 uv) {
+  // Where something now at p, t away, was on the screen last frame, and how far away
+  bool before(vec3 p, float t, out vec3 was) {
     vec3 q;
     if (uPrevK == uK && abs(abs(uK) * R - 1.0) < 1e-5) {
       q = (uPrevRigid * vec4(p, 1.0)).xyz;
@@ -273,8 +273,8 @@ const reprojectChunk = /* glsl */ `
       q = vec3(c.xz * (rho > 1e-6 ? o / rho : 1.0), h * cos(th) + 2.0 * sh * sh / uPrevK).xzy;
     }
     vec3 v = transpose(uPrevCamRot) * (q - vec3(0.0, uPrevAlt, 0.0));
-    uv = v.xy / (-v.z * uPrevTan) * 0.5 + 0.5;
-    return v.z < 0.0 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
+    was = vec3(v.xy / (-v.z * uPrevTan) * 0.5 + 0.5, length(v));
+    return v.z < 0.0 && all(greaterThan(was.xy, vec2(0.0))) && all(lessThan(was.xy, vec2(1.0)));
   }
 `;
 
@@ -309,8 +309,9 @@ export const cloudFilterFragment = /* glsl */ `
     }
     m1 /= 9.0;
     vec4 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
-    vec2 uv;
-    if (uReset < 0.5 && before(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, t, uv)) {
+    vec3 was;
+    if (uReset < 0.5 && before(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, t, was)) {
+      vec2 uv = was.xy;
       vec4 slack = 1.7 * sd + vec4(min(vec3(0.004), 0.0001 + 0.04 * m1.rgb), 0.001);   // as below
       vec4 old = clamp(within(uLightBefore, uv, uCloudSizeBefore), m1 - slack, m1 + slack);
       float oldDepth = texelFetch(uDepthBefore, ivec2(uv * uCloudSizeBefore), 0).r;
@@ -341,12 +342,14 @@ export const taaFragment = /* glsl */ `
   uniform vec3 uChance;        // where water mirrors something: how much neighbours count, how gently what we knew
                                // is corrected, how much less a new frame counts
   uniform sampler2D uHistory;
+  uniform sampler2D uBefore;   // the last frame as it was drawn, for how far away things were
   uniform vec2 uSizeBefore;
   uniform float uReset;
   uniform float uFresh;        // the least a new frame counts for: more when many are blended anyway
   out vec4 outColor;           // a: how soft moving has made it
 
   const float NARROW = 3.1;    // how closely we look: less is calmer and softer
+  const float CLOSE = 0.3;     // km. Up to here it matters what was hidden a moment ago
 
   // Weigh by brightness so the sun and lamps don't flicker
   vec3 squash(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
@@ -376,6 +379,8 @@ export const taaFragment = /* glsl */ `
       mirrors += mirrored;
       share += mirrored * w;
     }
+    // An edge belongs to what's in front, and moves with it. But among leaves everything is an edge
+    if (t > 0.6 * abs(cur.a) && abs(cur.a) < CLOSE) t = abs(cur.a);
     if (t > 2.0 * R && uK * R > -0.9999) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
     if (t > NEVER * 0.99) t = FAR;
     m1 /= 9.0;
@@ -396,8 +401,9 @@ export const taaFragment = /* glsl */ `
     }
 
     vec3 rd = viewRay(vUv + uJitter * 0.5);
-    vec2 uv;
-    bool ok = before(vec3(0.0, uAlt, 0.0) + rd * t, t, uv);
+    vec3 was;
+    bool ok = before(vec3(0.0, uAlt, 0.0) + rd * t, t, was);
+    vec2 uv = was.xy;
     vec3 result = now;
     float soft = 0.0;
     if (ok && uReset < 0.5) {
@@ -406,27 +412,45 @@ export const taaFragment = /* glsl */ `
       vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
       vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
       vec2 w12 = w1 + w2, p0 = (c - 1.0) / res, p3 = (c + 2.0) / res, p12 = (c + w2 / w12) / res;
-      vec4 h = vec4(within(uHistory, vec2(p12.x, p0.y), res).rgb, 1.0) * w12.x * w0.y
-             + vec4(within(uHistory, vec2(p0.x, p12.y), res).rgb, 1.0) * w0.x * w12.y
-             + vec4(within(uHistory, p12, res).rgb, 1.0) * w12.x * w12.y
-             + vec4(within(uHistory, vec2(p3.x, p12.y), res).rgb, 1.0) * w3.x * w12.y
-             + vec4(within(uHistory, vec2(p12.x, p3.y), res).rgb, 1.0) * w12.x * w3.y;
-      vec3 old = squash(max(h.rgb / h.a, 0.0));
+      vec4 h = within(uHistory, p12, res), h1 = within(uHistory, vec2(p12.x, p0.y), res), h2 = within(uHistory, vec2(p0.x, p12.y), res);
+      vec4 h3 = within(uHistory, vec2(p3.x, p12.y), res), h4 = within(uHistory, vec2(p12.x, p3.y), res);
+      float whole = w12.x * w12.y + w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x);
+      vec3 old = squash(max((h.rgb * w12.x * w12.y + (h1.rgb * w0.y + h4.rgb * w3.y) * w12.x + (h2.rgb * w0.x + h3.rgb * w3.x) * w12.y) / whole, 0.0));
+      bool left = min(min(h.a, h1.a), min(h2.a, min(h3.a, h4.a))) < 0.0;    // birds were here
+      float moved = length((uv - vUv) * uResolution);
+      // Much of what we fly past close by was hidden behind something else a frame ago. Look for the same thing,
+      // which is the same distance away, in the four pixels around. If it's in none, make do with the neighbours
+      float known = 1.0;
+      if (t < CLOSE && moved > 1.5) {
+        vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y), hit;
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < 4; i++) {
+          ivec2 there = clamp(ivec2(c) + ivec2(i & 1, i >> 1), ivec2(0), ivec2(res) - 1);
+          float gap = abs(abs(texelFetch(uBefore, there, 0).a) / was.z - 1.0);
+          hit[i] = 1.0 - smoothstep(0.03, 0.06, gap) * smoothstep(1.5, 4.5, moved);
+          sum += squash(texelFetch(uHistory, there, 0).rgb) * w[i] * hit[i];
+        }
+        float all = dot(w, hit);
+        known = smoothstep(0.0, 0.3, all);
+        old = mix(sum / max(all, 1e-3), old, min(min(hit.x, hit.y), min(hit.z, hit.w)));
+        now = mix(m1, now, known);
+      }
       vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
       // If all nine happen to have found the same in the water, that's no reason to forget what we knew,
       // or there'd be black specks all over the sea
       old = mix(old, clamp(old, m1 - slack, m1 + slack), 1.0 - uChance.y * chance);
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
-      float moved = length((uv - vUv) * uResolution);
-      soft = within(uHistory, uv, res).a + 0.4 * dot(f, 1.0 - f);
+      soft = max(h.a, 0.0) + 0.4 * dot(f, 1.0 - f);
       float fresh = max(mix(0.07, 0.16, clamp(moved / 12.0, 0.0, 1.0)), 0.07 + 0.07 * min(soft, 1.0));
       fresh = max(fresh, uFresh) * (1.0 - uChance.z * chance);
-      if (alive) { fresh = 0.75; soft = 0.0; }
+      // Birds are gone before we know them. Forget them just as fast, or they'd trail a faint shadow
+      if (alive || left) { fresh = 0.75; soft = 0.0; }
+      fresh = mix(1.0, fresh, known);
       soft *= (1.0 - fresh) * (1.0 - 0.15 * chance);
       result = mix(old, now, fresh);
     }
-    outColor = vec4(unsquash(result), soft);
+    outColor = vec4(unsquash(result), alive ? -100.0 : soft);    // so much that it shows however little of it is in a lookup
   }
 `;
 
@@ -502,7 +526,7 @@ export const exposureFragment = /* glsl */ `
 `;
 
 export const finalFragment = /* glsl */ `
-  ${partChunk}
+  ${viewChunk}
   uniform sampler2D uInput;
   uniform sampler2D uBloom;
   uniform sampler2D uAround;     // much blurred
@@ -512,9 +536,14 @@ export const finalFragment = /* glsl */ `
   uniform sampler2D uExposure;
   uniform float uFade;
   uniform float uNight;          // whether eyes that are wide open see no colours
-  uniform float uFrameIndex;
   uniform float uAspect;
-  in vec2 vUv;
+  uniform sampler2D uCurrent;    // for how far away things are
+  uniform float uShutter;        // for how much of a frame it's open
+  uniform float uAlt;
+  uniform mat4 uPrevRigid;
+  uniform mat3 uTurned;          // the camera as it was last frame, or as it is now if turning isn't to blur anything
+  uniform float uPrevAlt;
+  uniform vec2 uPrevTan;
   out vec4 outColor;
 
   vec3 aces(vec3 v) {
@@ -545,6 +574,18 @@ export const finalFragment = /* glsl */ `
     vec3 room = max(-min(lo, c) / (4.0 * hi + 1e-5), (1.0 - max(hi, c)) / (4.0 * lo - 4.0 - 1e-5));
     float lobe = clamp(max(room.r, max(room.g, room.b)), -0.1875, 0.0) * mix(0.45, 1.0, clamp(mid.a, 0.0, 1.0));
     c = max((c + lobe * (a + b + d + e)) / (1.0 + 4.0 * lobe), 0.0);
+
+    // What passes us close by is blurred along its way, as on film
+    float t = abs(texelFetch(uCurrent, ivec2(vUv * uSize), 0).a);
+    vec3 v = transpose(uTurned) * ((uPrevRigid * vec4(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, 1.0)).xyz - vec3(0.0, uPrevAlt, 0.0));
+    vec2 way = v.z < 0.0 ? (vUv - (v.xy / (-v.z * uPrevTan) * 0.5 + 0.5)) * uShutter : vec2(0.0);
+    float span = length(way * uSize);
+    if (span > 1.0) {
+      float n = min(ceil(span / 1.6), 12.0), first = span > 19.2 ? rand(gl_FragCoord.xy) : 0.5;
+      vec3 sum = vec3(0.0);
+      for (float i = 0.0; i < n; i++) sum += tame(within(uInput, vUv + way * ((i + first) / n - 0.5), uSize).rgb * exposure);
+      c = mix(c, sum / n, smoothstep(1.0, 2.0, span));
+    }
     c = c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 
     // In a lens some light goes astray: most of it close by, a little of it anywhere

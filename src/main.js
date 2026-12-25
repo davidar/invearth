@@ -481,7 +481,7 @@ async function init() {
       cut = true;
     }
     pipeline.shared.uCloudDrift.value = 0.05 - time * 2e-6; // clear skies over the opening
-    pipeline.render(view, { time, dt, fade, cut, offline, blend, groundHeight: height, outWidth: canvas.width, outHeight: canvas.height });
+    pipeline.render(view, { time, dt, fade, cut, offline, blend, filming: mode === 'film', groundHeight: height, outWidth: canvas.width, outHeight: canvas.height });
 
     if (mode === 'explore') {
       const low = 1 - smoothstep(view.altitude - height, 0.5, 12);
