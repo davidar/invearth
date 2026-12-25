@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { EARTH_RADIUS, hollowBasis } from './geo.js';
 
 const LOOK = 0.0032;
 const MAX_PITCH = Math.PI / 2 - 0.02;
-const MIN_CLEARANCE = 0.25;
-const MAX_ALTITUDE_IN = 5800; // the centre is at 6371
+const MIN_CLEARANCE = 0.004; // four metres up
+const MAX_ALTITUDE_IN = 5800; // while still bending; once closed there's no limit
 const MAX_ALTITUDE_OUT = 30000;
 const FLIGHT = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE',
   'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'BracketLeft', 'BracketRight']);
@@ -18,6 +19,8 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
   let lastMove = 0;
   let climb = 0;
   let pinch = 0;
+  let over = 1;       // -1 once through the middle, until the keys are let go: up has become down
+  let lastClimb = 0;
 
   element.style.touchAction = 'none';
   element.style.cursor = 'grab';
@@ -49,7 +52,7 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
     if (pointers.size === 2) {
       const [m, n] = [...pointers.values()];
       const d = Math.hypot(m[0] - n[0], m[1] - n[1]);
-      if (pinch) climb += Math.log(pinch / d) * 1.5;
+      if (pinch) { climb += Math.log(pinch / d) * 1.5 * over; lastClimb = e.timeStamp; }
       pinch = d;
     }
   });
@@ -63,7 +66,8 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
   element.addEventListener('pointercancel', release);
   element.addEventListener('wheel', (e) => {
     e.preventDefault();
-    climb += THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.002;
+    climb += THREE.MathUtils.clamp(e.deltaY, -100, 100) * 0.002 * over;
+    lastClimb = e.timeStamp;
     onInput();
   }, { passive: false });
   document.addEventListener('keydown', (e) => {
@@ -80,6 +84,16 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
     view.pitch = THREE.MathUtils.clamp(view.pitch + dy, -MAX_PITCH, MAX_PITCH);
   }
   const held = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
+
+  /** Past the middle, the far side's ground is the ground. We keep facing the way we were. */
+  function cross() {
+    const q = new THREE.Quaternion().setFromRotationMatrix(hollowBasis(view.dir)).multiply(view.quaternion());
+    view.dir.negate();
+    view.altitude = 2 * EARTH_RADIUS - view.altitude;
+    view.setQuaternion(new THREE.Quaternion().setFromRotationMatrix(hollowBasis(view.dir).transpose()).multiply(q));
+    over = -over;
+    climb = -climb;
+  }
 
   return {
     /** Forget momentum, e.g. after jumping somewhere */
@@ -107,7 +121,7 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
       }
 
       // Speed scales with height above ground, so every altitude feels alike
-      const clearance = Math.max(MIN_CLEARANCE, view.altitude - getGroundHeight(view.dir));
+      const clearance = Math.max(0.012, view.altitude - getGroundHeight(view.dir));
       const speed = Math.hypot(velocity.ahead, velocity.across);
       if (speed > 0) {
         view.travel(Math.min(clearance * 1.3, 1800) * speed * dt,
@@ -115,13 +129,22 @@ export function createControls(view, element, { getGroundHeight, onInput }) {
       }
       const wheel = climb * Math.min(1, dt * 7);
       climb -= wheel;
-      view.altitude += clearance * (Math.exp(velocity.rise * dt + wheel) - 1);
+      if (!want.rise && Math.abs(velocity.rise) < 0.02 && performance.now() - lastClimb > 700) over = 1;
       view.bend = THREE.MathUtils.clamp(view.bend + velocity.bend * dt * 0.35, -1, 1);
-      const ceiling = view.bend > 0
-        ? Math.min(MAX_ALTITUDE_IN / view.bend, MAX_ALTITUDE_OUT) : MAX_ALTITUDE_OUT;
+      const closed = view.bend > 0.9999;
+      const slow = closed ? 1 - 0.6 * THREE.MathUtils.smoothstep(view.altitude, 1500, EARTH_RADIUS) : 1;
+      view.altitude += clearance * (Math.exp((velocity.rise * over * dt + wheel) * slow) - 1);
+      if (closed && view.altitude > EARTH_RADIUS) cross();
+      const ceiling = closed ? EARTH_RADIUS
+        : view.bend > 0 ? Math.min(MAX_ALTITUDE_IN / view.bend, MAX_ALTITUDE_OUT) : MAX_ALTITUDE_OUT;
       view.altitude = THREE.MathUtils.clamp(
         view.altitude, getGroundHeight(view.dir) + MIN_CLEARANCE, ceiling);
-      return velocity;
+      // Come upright again as the new ground gets nearer
+      if (view.roll) {
+        view.roll *= Math.exp(-dt * 1.6 * (1 - THREE.MathUtils.smoothstep(view.altitude, 2500, 6000)));
+        if (Math.abs(view.roll) < 1e-4) view.roll = 0;
+      }
+      return { ...velocity, rise: velocity.rise + wheel };
     },
   };
 }

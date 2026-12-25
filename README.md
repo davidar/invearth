@@ -1,20 +1,20 @@
 # Inverted Earth
 
-An art piece about turning the world inside out.
+One unbroken shot, from a lighthouse in Australia to another in the Azores, through the middle of an Earth turned inside out.
 
-You begin above the Earth as you know it, and come down to a lighthouse on the southern coast of Australia. Then the horizon lifts. Australia climbs into the sky, Asia follows with its cities lit, and the planet closes over your head.
+You come down from space to Cape Otway. The horizon lifts, the whole planet curls up and closes overhead, and straight up, where it is still yesterday, someone has left a light on. Then you go there.
 
-[Watch the film](demo.mp4) (2 minutes), or run it and fly.
+[Watch the film](demo.mp4) (4 minutes, best with sound), or run it, and fly anywhere.
 
-## Features
+## What's in it
 
 - **A world that bends** - One slider takes the Earth from round, to flat, to inside out, while you stand on it
-- **Real geography** - Satellite imagery and terrain for the whole planet, streamed as you fly
-- **Real light** - Scattering, sunsets, light shafts and mountain shadows, with the sun where it should be
-- **Weather** - Clouds you can fly through nearby, and weather systems hanging overhead
-- **Night** - City lights, aurora around the poles, lightning in the storms
-- **Water** - A sea that reflects the continents above it
-- **A film and a score** - Both generated live in the browser
+- **Real geography** - Satellite imagery and terrain for the whole planet, streamed as you fly. The two capes and their lighthouses are modelled by hand, and flash with their real rhythms
+- **Real light** - Scattering, long shadows, light shafts, and the sun where it should be. The far side of the world lights the night
+- **Weather** - Clouds you can fly through, whole weather systems overhead, lightning, aurora
+- **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it
+- **Life** - Bushes and grass wherever the photographs show them, birds, ships with their wakes, aircraft with their trails
+- **A score** - Written for the film and synthesised from scratch. Its three notes never resolve, until the far lighthouse gives the fourth
 
 ## Controls
 
@@ -22,14 +22,17 @@ You begin above the Earth as you know it, and come down to a lighthouse on the s
 |-----|--------|
 | **Drag** | Look around |
 | **WASD** / arrows | Fly (faster when higher) |
-| **Q/E** or wheel | Up/down |
+| **Q/E** or wheel | Up/down. Keep going up to pass through the middle, and come down on the other side |
 | **B** | Turn the world inside out, or back |
 | **[ ]** | Bend it by hand |
 | **1-9** | Places |
 | **T** / **N** | Run time / put the sun where it is now |
 | **F** | Play the film (**Space** pauses, **Esc** leaves) |
+| **L** | Copy a link to exactly what you see |
 | **P** / **V** | Photo / record the film |
 | **M** / **H** | Mute / hide the interface |
+
+It needs WebGL2. Detail and resolution adjust themselves to your graphics; `?level=0` to `2` and `?scale=1` pin them.
 
 ## Run Locally
 
@@ -65,12 +68,14 @@ The repo includes a GitHub Actions workflow for automatic deployment:
 - [Three.js](https://threejs.org/) and WebGL2 shaders
 - [Vite](https://vitejs.dev/)
 - [Mapbox](https://www.mapbox.com/) satellite imagery and terrain
-- Web Audio
+- Web Audio, and a small synthesiser in `tools/score`
 
 ## Credits
 
-- Satellite imagery: [Mapbox](https://www.mapbox.com/)
-- Clouds and night lights: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0)
+- Satellite imagery: [Mapbox](https://www.mapbox.com/about/maps/), [OpenStreetMap](https://www.openstreetmap.org/copyright), [Maxar](https://www.maxar.com/)
+- Clouds, night lights and globe: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0)
+- Type: [TeX Gyre Pagella](https://www.gust.org.pl/projects/e-foundry/tex-gyre/pagella) (GUST Font License), a few letters of it
+- The lighthouses: [Cape Otway](https://en.wikipedia.org/wiki/Cape_Otway_Lighthouse), Australia, and [Ponta do Albernaz](https://en.wikipedia.org/wiki/Lighthouse_of_Ponta_do_Albernaz), Flores, Azores
 - Concept inspired by Dyson sphere visualizations and inverted world art
 
 ## Author

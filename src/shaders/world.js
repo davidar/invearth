@@ -35,6 +35,10 @@ export const worldChunk = /* glsl */ `
     vec3 Te, Be;   // the same two in the Earth frame
   };
 
+  // A graphics card's sin() is good to about 1e-7: poor for angles that small,
+  // and a metre is one
+  float sine(float x) { return abs(x) < 0.02 ? x - x * x * x / 6.0 : sin(x); }
+
   Place locate(vec3 p) {
     Place g;
     float rho = length(p.xz);
@@ -43,7 +47,7 @@ export const worldChunk = /* glsl */ `
     g.h = w / (1.0 + sqrt(max(1.0 - uK * w, 0.0)));
     float th = atan(rho * uK, 1.0 - uK * p.y);
     g.a = (abs(th) < 1e-5 ? rho / (1.0 - uK * p.y) : th / uK) / R;
-    float sa = sin(g.a), ca = cos(g.a), st = sin(th), ct = cos(th);
+    float sa = sine(g.a), ca = cos(g.a), st = sine(th), ct = cos(th);
     g.dir = uFrame * vec3(az.x * sa, ca, az.y * sa);
     g.up = vec3(-az.x * st, ct, -az.y * st);
     g.T = vec3(az.x * ct, st, az.y * ct);
@@ -93,20 +97,58 @@ export const worldChunk = /* glsl */ `
   }
 `;
 
+/**
+ * The low-zoom photographs come from another satellite, whose land is far
+ * redder than its neighbours'. Fitted by eye and least squares to the rest.
+ */
+export const toneChunk = /* glsl */ `
+  vec3 calm(vec3 c) {
+    const mat3 FIT = mat3(0.359, 0.015, 0.055, 0.746, 1.041, 0.130, -0.934, -1.023, 0.050);
+    float land = smoothstep(-0.002, 0.012, c.r + c.g - 2.0 * c.b + 0.004) * smoothstep(0.05, 0.22, c.r);
+    vec3 to = max(FIT * c, 0.0);
+    to.g = max(to.g, 0.54 * to.r);   // ochre: haze turns anything redder pink
+    return mix(c, to, land);
+  }
+  // No leaf is without red or blue
+  vec3 natural(vec3 c) {
+    vec3 to = max(c, c.g * vec3(0.46, 0.0, 0.26));
+    return to * dot(c, vec3(0.25, 0.65, 0.10)) / max(dot(to, vec3(0.25, 0.65, 0.10)), 1e-5);
+  }
+`;
+
+/**
+ * Land is drawn taller than life from high up: low hills by `uExag`, but high
+ * mountains by little more than themselves, or they would turn into needles.
+ * The same as lift() in lib/terrain.js.
+ */
+export const liftChunk = /* glsl */ `
+  uniform float uExag;
+  const float LIFT_FADE = 1.4;
+  float lift(float h) { return h + (uExag - 1.0) * (h > 0.0 ? LIFT_FADE * (1.0 - exp(-h / LIFT_FADE)) : h); }
+  float liftSlope(float h) { return 1.0 + (uExag - 1.0) * exp(-max(h, 0.0) / LIFT_FADE); }
+`;
+
 /** Vertex-side bend: q is in the convex local frame */
 export const bendChunk = /* glsl */ `
   uniform float uK;
   const float R = ${EARTH_RADIUS.toFixed(1)};
-  float sinc(float x) { return abs(x) < 1e-4 ? 1.0 - x * x / 6.0 : sin(x) / x; }
+  float sinc(float x) { return abs(x) < 0.02 ? 1.0 - x * x / 6.0 : sin(x) / x; }
   vec3 bendPoint(vec3 q) {
     float rho2 = dot(q.xz, q.xz), rho = sqrt(rho2), ry = R + q.y;
     float r = sqrt(rho2 + ry * ry);
     float h = (2.0 * R * q.y + q.y * q.y + rho2) / (R + r);
     float s = atan(rho, ry) * R;
     float th = s * uK;
-    float o = s * sinc(th) - h * sin(th);
-    float y = h * cos(th) + s * sin(0.5 * th) * sinc(0.5 * th);
+    float o = sinc(th) * (s - h * th);
+    float y = h * cos(th) + 0.5 * s * th * sinc(0.5 * th) * sinc(0.5 * th);
     return vec3(q.xz * (rho > 1e-6 ? o / rho : 1.0), y).xzy;
+  }
+  // The same for a point some way over the ground from the camera, at a height
+  vec3 bendArc(vec2 arc, float h) {
+    float s = length(arc), th = s * uK;
+    float o = sinc(th) * (s - h * th);
+    float y = h * cos(th) + 0.5 * s * th * sinc(0.5 * th) * sinc(0.5 * th);
+    return vec3(arc * (s > 1e-7 ? o / s : 1.0), y).xzy;
   }
 `;
 
@@ -150,6 +192,10 @@ export const skyChunk = /* glsl */ `
     float flicker = exp(-f * 9.0) * (0.6 + 0.4 * sin(f * 90.0));
     vec3 c = (cell + 0.5 + 0.5 * (vec3(hash13(cell + slot), hash13(cell - slot), 0.5) - 0.5)) * 200.0;
     vec3 q = dir * R - normalize(c) * R;
-    return strike * max(flicker, 0.0) * exp(-dot(q, q) / 1800.0);
+    float r2 = dot(q, q);
+    if (strike <= 0.0 || r2 > 9000.0) return 0.0;
+    // Only great storms have it: a bright heart, and a glow around it
+    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(normalize(c)), 3.0).r);
+    return storm * max(flicker, 0.0) * (exp(-r2 / 160.0) + 0.16 * exp(-r2 / 1500.0));
   }
 `;

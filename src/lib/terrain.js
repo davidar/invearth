@@ -1,88 +1,132 @@
 import * as THREE from 'three';
-import { EARTH_RADIUS, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
-import { bendChunk } from '../shaders/world.js';
-import { MAPBOX_TOKEN, satelliteUrl, heightUrl, loadBitmap } from './mapbox.js';
+import { EARTH_RADIUS as R, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
+import { bendChunk, liftChunk } from '../shaders/world.js';
+import { terrainVertex, terrainFragment } from '../shaders/terrain.js';
+import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
+import { SITES, toSite } from './sites.js';
 
-const MIN_ZOOM = 5;
-const MAX_ZOOM = 14;
-const VIEW_DISTANCE = 2500;  // km; beyond this the globe texture is sharp enough
-const SPLIT_FACTOR = 2.0;    // split a tile when nearer than this many tile widths
-const EXAGGERATION = 3;
+const MIN_ZOOM = 3;
+const IMAGE_ZOOM = 18;       // the sharpest photographs there are
+const MAX_ZOOM = 20;         // finer ground beside the two lighthouses
+const ELEVATION_ZOOM = 15;   // deeper tiles reuse the heights of this one
+const COAST_ZOOM = [11, 12]; // where the sea's depth is worked out
+const STREET_ZOOM = [8, 16]; // where street lights are drawn one by one
+const LAMP_ZOOM = 13;        // from here on every lamp is drawn by itself
+const DUSK = 0.05;           // they're lit once the sun is this low
+const WATER_ZOOM = [8, 16];  // where rivers and lakes are taken from the map
+const SPLIT = 1.25;          // split a tile when nearer than this many of its widths
+const SITE_SPLIT = 2.4;      // the same where the ground is sculpted: cliffs need a finer mesh
+const MAX_REQUESTS = 16;
+const UPLOADS_PER_FRAME = 3;
 const SEGMENTS = 64;
-const MAX_REQUESTS = 12;     // tiles in flight
-const BUILDS_PER_FRAME = 3;
-const CACHE_SIZE = 700;      // tiles kept, including those not being drawn
+const ROW = SEGMENTS + 1;
+export const NOISE_PERIOD = 8; // km; matches the shaders
+
+/** How much taller than life the land is drawn. True to life near the ground. */
+export function exaggeration(altitude) {
+  const t = THREE.MathUtils.clamp(Math.log(altitude / 0.5) / Math.log(9 / 0.5), 0, 1);
+  return 1 + 2 * t * t * (3 - 2 * t);
+}
+const LIFT_FADE = 1.4;
+/** A height as drawn. Mountains are stretched less than hills. The same as in shaders/world.js. */
+export function lift(height, exaggerated) {
+  return height + (exaggerated - 1) * (height > 0 ? LIFT_FADE * (1 - Math.exp(-height / LIFT_FADE)) : height);
+}
 
 /**
- * Quadtree terrain, streamed around the camera.
+ * Quadtree terrain for the whole planet, streamed around the camera.
  *
- * A tile is only replaced by its children once all four are ready, so detail
- * sharpens in place and there are never holes or overlaps.
+ * A tile is only replaced by its children once all four are ready, and
+ * children melt out of their parent with distance, so detail sharpens in place
+ * and there are never holes, overlaps or pops.
  */
-export function createTerrain({ anisotropy = 8 } = {}) {
+export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp = true, ground }) {
   const group = new THREE.Group();
   group.name = 'terrain';
   group.matrixAutoUpdate = false;
   group.matrixWorldAutoUpdate = false;
-  const uK = { value: 0 };
-  const shadowMaterial = createShadowMaterial(uK);
+  const shared = { uK: { value: 0 }, uExag: { value: 3 }, uNoise: ground.uNoise };
+  const shadowMaterial = createShadowMaterial(shared);
   let drawn = [];
+  let home = null; // the scene we belong to
+  let place = null; // puts a tile where it belongs in this frame
+  const casters = new Set();
+
+  const workers = MAPBOX_TOKEN ? Array.from(
+    { length: Math.min(4, Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 3))) },
+    () => new Worker(new URL('./tile-worker.js', import.meta.url), { type: 'module' })) : [];
+  const jobs = new Map();
+  let nextJob = 0;
+  for (const worker of workers) worker.onmessage = ({ data }) => receive(data);
 
   const tiles = new Map();
   let queue = [];
-  let decoded = [];
-  let inFlight = 0;
+  let dark = [];    // tiles waiting for their street lights
+  let arrived = [];
   let frame = 0;
+  let clock = 0;
   let lastEyes = [];
   let dirty = true;
+  let split = SPLIT * detail;
+  let version = 0;
+  let rivers = false;
+  let lampsCame = -1;
+  const chart = new THREE.Scene();  // for drawing tiles as a map
+  chart.matrixWorldAutoUpdate = false;
 
   const roots = [];
   if (MAPBOX_TOKEN) {
     for (let y = 0; y < 2 ** MIN_ZOOM; y++) {
-      for (let x = 0; x < 2 ** MIN_ZOOM; x++) roots.push(getTile(MIN_ZOOM, x, y));
+      for (let x = 0; x < 2 ** MIN_ZOOM; x++) roots.push(getTile(MIN_ZOOM, x, y, null));
     }
   }
 
-  function getTile(z, x, y) {
+  function getTile(z, x, y, parent) {
     const key = `${z}/${x}/${y}`;
     let tile = tiles.get(key);
     if (!tile) {
-      const n = 2 ** z;
-      const latAt = (row) => Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) / DEG;
-      const lat = latAt(y + 0.5);
+      const count = 2 ** z;
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / count))) / DEG;
+      const dir = latLonToDirection(lat, ((x + 0.5) / count) * 360 - 180);
       tile = {
-        key, z, x, y, n, latAt,
-        center: latLonToDirection(lat, ((x + 0.5) / n) * 360 - 180).multiplyScalar(EARTH_RADIUS),
-        size: (40030 / n) * Math.cos(lat * DEG),
-        state: 'new', mesh: null, heights: null, peak: 0, lastUsed: 0, distance: 0, retryAt: 0,
+        key, z, x, y, parent, dir,
+        center: dir.clone().multiplyScalar(R),
+        size: (40030 / count) * Math.cos(lat * DEG),
+        site: z >= 13 ? SITES.find((s) => Math.hypot(...toSite(s, lat, ((x + 0.5) / count) * 360 - 180))
+          < s.radius[1] + (40030 / count) * 700) : null,
+        state: 'new', mesh: null, photo: null, grid: null, peak: 0, lastUsed: 0, distance: 0, retryAt: 0, shownAt: 0,
       };
       tiles.set(key, tile);
     }
     return tile;
   }
 
-  /** To the nearest of the places we care about (now, and where we cut next) */
-  function distanceTo(tile, eyes) {
-    let best = Infinity;
-    for (const eye of eyes) best = Math.min(best, tile.center.distanceTo(eye));
-    return best;
+  /** From an eye to the nearest part of a tile, in the bent world */
+  function reach(tile, eye) {
+    const s = R * Math.acos(THREE.MathUtils.clamp(tile.dir.dot(eye.dir), -1, 1));
+    const near = Math.max(0, s - tile.size * 0.6);
+    const th = near * eye.k;
+    const d = Math.hypot(Math.sin(th) / eye.k, eye.altitude - (1 - Math.cos(th)) / eye.k);
+    if (!eye.frustum || tile.size > 2000) return d;
+    // Out of sight, half the detail will do
+    bend(local.copy(tile.center).applyMatrix4(eye.matrix), eye.k, sphere.center);
+    sphere.radius = tile.size * 0.8 + 1;
+    return eye.frustum.intersectsSphere(sphere) ? d : d * 2;
   }
+  const splitsAt = (tile) => tile.size * split * (tile.site ? SITE_SPLIT / SPLIT : 1);
+  const distanceTo = (tile, eyes) => eyes.reduce((best, eye) => Math.min(best, reach(tile, eye)), Infinity);
 
   function request(tile) {
     tile.lastUsed = frame;
     if (tile.state === 'new' && performance.now() >= tile.retryAt) queue.push(tile);
   }
 
-  /** Mark what should be drawn; returns nothing, fills `visible` */
   function select(tile, eyes, visible) {
-    tile.distance = distanceTo(tile, eyes);
-    if (tile.distance > VIEW_DISTANCE + tile.size) return;
     request(tile);
     if (tile.state !== 'ready') return;
-
-    if (tile.z < MAX_ZOOM && tile.distance < tile.size * SPLIT_FACTOR) {
+    if (tile.z < (tile.site ? MAX_ZOOM : IMAGE_ZOOM) && tile.distance < splitsAt(tile)) {
       const children = [0, 1, 2, 3].map((i) =>
-        getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1)));
+        getTile(tile.z + 1, tile.x * 2 + (i & 1), tile.y * 2 + (i >> 1), tile));
       for (const child of children) {
         child.distance = distanceTo(child, eyes);
         request(child);
@@ -95,40 +139,156 @@ export function createTerrain({ anisotropy = 8 } = {}) {
     visible.add(tile);
   }
 
+  /** The tile whose street lights serve this one: itself, or a shallower one */
+  function lampTile(tile) {
+    let from = tile;
+    while (from.z > STREET_ZOOM[1]) from = from.parent;
+    return from;
+  }
+  /** The nearest thing to it that has arrived */
+  function litTile(tile) {
+    let from = lampTile(tile);
+    while (from && !from.lamps) from = from.z > STREET_ZOOM[0] ? from.parent : null;
+    return from ?? null;
+  }
+  function wantLamps(sun) {
+    dark = [];
+    if (!sun) return;
+    const wanted = new Set();
+    for (const tile of drawn) {
+      if (tile.z < STREET_ZOOM[0] || tile.dir.dot(sun) > DUSK) continue;
+      // Its own first, then those it melts into its parent with
+      const own = lampTile(tile);
+      for (const from of [own, own.parent]) {
+        if (from.z < STREET_ZOOM[0] || from.lampState || from.peak <= 0 || wanted.has(from)) continue;
+        if (performance.now() < (from.lampsAfter ?? 0)) continue;
+        wanted.add(from);
+        dark.push({ tile: from, order: tile.distance + (from === own ? 0 : 1e4) });
+      }
+    }
+    dark.sort((a, b) => a.order - b.order);
+  }
+
   function pump() {
-    while (inFlight < MAX_REQUESTS && queue.length) {
+    while (jobs.size < MAX_REQUESTS && !queue.length && dark.length) {
+      const { tile } = dark.shift();
+      const id = nextJob++;
+      tile.lampState = 'loading';
+      jobs.set(id, tile);
+      const lat = Math.asin(tile.dir.y);
+      workers[id % workers.length].postMessage({
+        id, streets: { url: new URL(vectorUrl(tile.z, tile.x, tile.y), location.href).href, z: tile.z, lat },
+      });
+    }
+    while (jobs.size < MAX_REQUESTS && queue.length) {
       const tile = queue.shift();
+      const id = nextJob++;
       tile.state = 'loading';
-      inFlight++;
-      Promise.all([
-        loadBitmap(satelliteUrl(tile.z, tile.x, tile.y)),
-        // Open ocean has no height tiles: a 404 there just means sea level
-        loadBitmap(heightUrl(tile.z, tile.x, tile.y)).catch((error) => {
-          if (error.status === 404) return null;
-          throw error;
-        }),
-      ]).then(([satellite, height]) => {
-        decoded.push({ tile, satellite, height });
-      }).catch((error) => {
-        console.warn(`Tile ${tile.key} failed:`, error.message);
-        tile.state = 'new';
-        tile.retryAt = performance.now() + 10000;
-      }).finally(() => {
-        inFlight--;
-        pump();
+      jobs.set(id, tile);
+      const deep = tile.z > ELEVATION_ZOOM;
+      workers[id % workers.length].postMessage({
+        id, z: tile.z, x: tile.x, y: tile.y,
+        satellite: tile.z > IMAGE_ZOOM ? null : new URL(satelliteUrl(tile.z, tile.x, tile.y, sharp), location.href).href,
+        elevation: deep ? null : new URL(heightUrl(tile.z, tile.x, tile.y), location.href).href,
+        patch: deep ? cutPatch(tile) : null,
+        coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
+        water: rivers && tile.z >= WATER_ZOOM[0] && !tile.site ? waterOf(tile) : null,
       });
     }
   }
 
+  function receive(result) {
+    const tile = jobs.get(result.id);
+    jobs.delete(result.id);
+    if (tile.lampState === 'loading' && tile.state === 'ready') {
+      // Street lights are a nicety: if they don't come, do without for a while
+      tile.lampState = result.error ? null : 'done';
+      if (result.error) tile.lampsAfter = performance.now() + 8000;
+      else arrived.push({ tile, result });
+    } else if (result.error) {
+      // No finer imagery here: stay with what we have
+      if (result.status === 404 || result.status === 422) tile.state = 'absent';
+      else {
+        console.warn(`Tile ${tile.key} failed:`, result.error);
+        tile.state = 'new';
+        tile.retryAt = performance.now() + 10000;
+      }
+    } else {
+      arrived.push({ tile, result });
+    }
+    pump();
+  }
+
+  /** The map tile that knows this one's water, and our place in it */
+  function waterOf({ z, x, y, dir }) {
+    const n = 2 ** Math.max(0, z - WATER_ZOOM[1]);
+    const [wx, wy] = [Math.floor(x / n), Math.floor(y / n)];
+    return { url: new URL(vectorUrl(Math.min(z, WATER_ZOOM[1]), wx, wy), location.href).href, u: x / n - wx, v: y / n - wy, size: 1 / n, z: Math.min(z, WATER_ZOOM[1]), lat: Math.asin(dir.y) };
+  }
+
+  /** The shallower tile a coast is measured on, its neighbours, and our place in it */
+  function coastOf({ z, x, y }) {
+    const cz = Math.min(z, COAST_ZOOM[1]);
+    const count = 2 ** cz;
+    const size = 1 / 2 ** (z - cz);
+    const cx = Math.floor(x * size);
+    const cy = Math.floor(y * size);
+    const urls = [];
+    for (let j = -1; j <= 1; j++) {
+      for (let i = -1; i <= 1; i++) {
+        const ny = cy + j;
+        urls.push(ny < 0 || ny >= count ? null
+          : new URL(heightUrl(cz, (cx + i + count) % count, ny), location.href).href);
+      }
+    }
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (cy + 0.5)) / count)));
+    return {
+      key: `${cz}/${cx}/${cy}`, urls, spacing: (40030000 / count / 256) * Math.cos(lat),
+      u: x * size - cx, v: y * size - cy, size,
+    };
+  }
+
+  /** The piece of a shallower tile's heights that lies under this one */
+  function cutPatch(tile) {
+    let from = tile.parent;
+    while (from.z > ELEVATION_ZOOM) from = from.parent;
+    const scale = from.n / 2 ** (tile.z - from.z);
+    const px = (tile.x / 2 ** (tile.z - from.z) - from.x) * from.n - 0.5;
+    const py = (tile.y / 2 ** (tile.z - from.z) - from.y) * from.n - 0.5;
+    const x0 = Math.floor(px) - 2;
+    const y0 = Math.floor(py) - 2;
+    const n = Math.ceil(scale) + 6;
+    const data = new Float32Array(n * n);
+    const clampTo = (v) => Math.min(from.n - 1, Math.max(0, v));
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) data[j * n + i] = from.base[clampTo(y0 + j) * from.n + clampTo(x0 + i)];
+    }
+    return { data, n, x0: px - x0, y0: py - y0, scale };
+  }
+
+  /** Give a tile its street lights: its own, coming up out of its parent's */
+  function lampsOf(tile, u, still) {
+    const own = tile.z < STREET_ZOOM[0] ? null : litTile(tile);
+    const wants = Math.min(tile.z, STREET_ZOOM[1]);
+    const before = own?.z === wants && own.parent?.lamps ? own.parent : null;
+    // 1: every lamp apart, 0: whole roads, -1: only a blur, until better comes
+    const kind = (from) => (!from ? 0 : from.z < wants - 2 ? -1 : from.z >= LAMP_ZOOM ? 1 : 0);
+    u.uLit.value.set(!own ? 0 : still ? 1 : THREE.MathUtils.clamp((clock - own.lampsAt) / 0.8, 0, 1), before ? 1 : 0, kind(own), kind(before));
+    if (own) { u.uStreets.value = own.lamps; windowOf(tile, own, u.uStreetWindow.value); }
+    if (before) { u.uParentStreets.value = before.lamps; windowOf(tile, before, u.uParentStreetWindow.value); }
+  }
+
   function evict(visible) {
-    if (tiles.size - roots.length <= CACHE_SIZE) return;
+    if (tiles.size - roots.length <= cache) return;
     const idle = [...tiles.values()]
-      .filter((t) => t.z > MIN_ZOOM && t.state !== 'loading' && t.lastUsed < frame && !visible.has(t))
-      .sort((a, b) => a.lastUsed - b.lastUsed);
-    for (const tile of idle.slice(0, tiles.size - roots.length - CACHE_SIZE)) {
+      .filter((t) => t.z > MIN_ZOOM && !(t.z === IMAGE_ZOOM && t.site) && t.state !== 'loading' && t.lastUsed < frame && !visible.has(t))
+      .sort((a, b) => a.lastUsed - b.lastUsed || b.z - a.z);
+    for (const tile of idle.slice(0, tiles.size - roots.length - cache)) {
       if (tile.mesh) {
         group.remove(tile.mesh);
         disposeMesh(tile.mesh);
+        tile.photo?.dispose();
+        if (tile.lamps !== lightless) tile.lamps?.dispose();
       }
       tiles.delete(tile.key);
     }
@@ -136,248 +296,262 @@ export function createTerrain({ anisotropy = 8 } = {}) {
 
   return {
     group,
-
-    get isSettled() {
-      return !queue.length && !inFlight && !decoded.length;
-    },
+    set home(scene) { home = scene; scene.add(group); },
+    shared,
+    shadowMaterial,
+    get drawn() { return drawn; },
+    get isSettled() { return !queue.length && !dark.length && !jobs.size && !arrived.length && clock > lampsCame + 0.8; },
+    get stats() { return { tiles: tiles.size, drawn: drawn.length, loading: jobs.size, queued: queue.length }; },
+    set detail(value) { split = SPLIT * value; dirty = true; },
+    set cache(value) { cache = value; },
+    /** Ask the map where rivers and lakes are: worth it to wander, needless for the film */
+    set rivers(value) { rivers = value; },
 
     /**
-     * @param eyes Earth-frame positions to stream around. The first is the
-     *   camera; the rest are shots that are coming up.
+     * Stream around some eyes: { dir, altitude, k, matrix, frustum }. The
+     * first is the camera; the rest are where it's going.
      */
-    update(eyes, budget = BUILDS_PER_FRAME) {
-      for (const { tile, satellite, height } of decoded.splice(0, budget)) {
-        const heights = decodeHeights(height);
-        tile.mesh = buildMesh(tile, satellite, heights, uK, anisotropy);
-        tile.mesh.visible = false;
-        tile.heights = heights;
-        tile.peak = heights.reduce((a, b) => Math.max(a, b), 0);
-        tile.state = 'ready';
+    update(eyes, dt, budget = UPLOADS_PER_FRAME, sun = null) {
+      clock += dt;
+      for (const { tile, result } of arrived.splice(0, budget)) {
+        if (result.streets) {
+          tile.lamps = result.lights ? lampTexture(result) : lightless;
+          tile.lampsAt = lampsCame = clock;
+          continue;
+        }
+        Object.assign(tile, { wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, state: 'ready' });
+        tile.photo = result.satellite ? photoTexture(result.satellite, anisotropy) : null;
+        tile.mesh = buildMesh(tile, result, shared);
         group.add(tile.mesh);
         dirty = true;
       }
 
       // Reselect when something arrived, when we've moved, or now and then
       frame++;
-      const altitude = eyes[0].length() - EARTH_RADIUS;
       const moved = eyes.length !== lastEyes.length || eyes.some((eye, i) =>
-        eye.distanceTo(lastEyes[i]) > Math.max(0.05, altitude * 0.02));
-      if (!dirty && !moved && frame % 60) return;
+        eye.dir.distanceTo(lastEyes[i].dir) * R + Math.abs(eye.altitude - lastEyes[i].altitude)
+          > Math.max(0.003, eye.altitude * 0.02));
+      if (!dirty && !moved && frame % 30) return;
       dirty = false;
-      lastEyes = eyes.map((eye) => eye.clone());
+      lastEyes = eyes.map(({ dir, altitude }) => ({ dir: dir.clone(), altitude }));
 
       queue = [];
       const visible = new Set();
-      for (const root of roots) select(root, eyes, visible);
+      for (const root of roots) {
+        root.distance = distanceTo(root, eyes);
+        select(root, eyes, visible);
+      }
+      const before = new Set(drawn);
       drawn = [...visible];
+      for (const tile of drawn) {
+        if (before.has(tile)) continue;
+        tile.shownAt = clock;
+        version++;
+      }
       for (const tile of tiles.values()) if (tile.mesh) tile.mesh.visible = false;
       queue.sort((a, b) => a.z - b.z || a.distance - b.distance);
+      wantLamps(sun);
       pump();
       evict(visible);
     },
 
-    /** Place the tiles for a view, hiding those out of sight */
-    prepare(view, k, earthToLocal) {
-      uK.value = k;
+    /** Place the tiles for a view */
+    prepare({ frustum, k, altitude, matrix, still }) {
+      shared.uK.value = k;
+      shared.uExag.value = exaggeration(altitude);
+      // While the world is open, the far side is a torn edge: leave it to the
+      // globe drawn behind
+      const whole = Math.abs(Math.abs(k * R) - 1) < 1e-6;
+      const limit = whole ? Infinity : R * 2.3;
+      eye.set(0, altitude, 0);
+      place = (tile) => {
+        const { mesh } = tile;
+        mesh.matrixWorld.copy(matrix).multiply(offset.makeTranslation(tile.center));
+        const c = local.setFromMatrixPosition(mesh.matrixWorld);
+        bend(c, k, sphere.center);
+        sphere.radius = (tile.size * 0.8 + lift(tile.peak, shared.uExag.value)) * (whole ? 1 : 2.4);
+        tile.bent = sphere.center.clone();
+        tile.radius = sphere.radius;
+        return c;
+      };
       for (const tile of drawn) {
         const { mesh } = tile;
-        mesh.matrixWorld.copy(earthToLocal).multiply(offset.makeTranslation(tile.center));
-        const c = local.setFromMatrixPosition(mesh.matrixWorld);
-        tile.near = Math.hypot(c.x, c.y, c.z);
-        bend(c, k, sphere.center);
-        sphere.radius = tile.size * 0.75 + tile.peak;
-        tile.bent = sphere.center.clone();
-        tile.inView = tile.near < VIEW_DISTANCE * 1.5 && view.intersectsSphere(sphere);
+        const c = place(tile);
+        // Nearest first, so that hidden ground is never shaded
+        tile.near = sphere.center.distanceTo(eye) - sphere.radius;
+        mesh.renderOrder = tile.near;
+        const arc = R * Math.atan2(Math.hypot(c.x, c.z), R + c.y);
+        tile.inView = arc + tile.size * 0.5 < limit && frustum.intersectsSphere(sphere);
         mesh.visible = tile.inView;
+        const u = mesh.material.uniforms;
+        const { parent } = tile;
+        u.uHasParent.value = parent?.mesh ? 1 : 0;
+        photoOf(tile, u.uSatellite, u.uWindow.value);
+        tile.photoSet = true;
+        if (parent?.mesh) {
+          photoOf(parent, u.uParentSatellite, u.uParentWindow.value);
+          u.uParentSlope.value = parent.mesh.material.uniforms.uSlope.value;
+          u.uMorph.value = splitsAt(parent);
+        }
+        u.uFade.value = still ? 1 : THREE.MathUtils.clamp((clock - tile.shownAt) / 0.5, 0, 1);
+        lampsOf(tile, u, still);
       }
     },
 
-    /** Show only what can cast a shadow into a box around a point */
-    prepareShadow(center, direction, radius) {
+    /** Changes whenever the tiles on show do */
+    get version() { return version; },
+
+    /** Draw nearby tiles as a map, with other shaders */
+    survey(mapView, vertexShader, fragmentShader, reach, render) {
+      const shown = [];
       for (const tile of drawn) {
-        const d = local.copy(tile.bent).sub(center);
+        if (tile.near > reach * 1.5 || !tile.photoSet) continue;
+        const { mesh } = tile;
+        mesh.userData.chart ??= new THREE.ShaderMaterial({
+          glslVersion: THREE.GLSL3, vertexShader, fragmentShader, depthTest: false, side: THREE.DoubleSide,
+          uniforms: { ...mesh.material.uniforms, uGround: ground.uGround, uWaveShift: ground.uWaveShift, uMapView: mapView },
+        });
+        shown.push([mesh, mesh.visible, mesh.material]);
+        mesh.visible = true;
+        mesh.material = mesh.userData.chart;
+      }
+      const others = drawn.filter((tile) => tile.mesh.visible && tile.mesh.material !== tile.mesh.userData.chart);
+      for (const tile of others) tile.mesh.visible = false;
+      chart.add(group);
+      render(chart);
+      for (const tile of others) tile.mesh.visible = true;
+      for (const [mesh, visible, material] of shown) { mesh.visible = visible; mesh.material = material; }
+      home.add(group);
+    },
+
+    /** Is there water within some km? */
+    isWet(reach) { return drawn.some((tile) => tile.wet && tile.near < reach); },
+
+    /** Show only what reaches into a sphere around the camera, or nothing beyond it */
+    only(test) { for (const tile of drawn) tile.mesh.visible = tile.inView && test(tile); },
+
+    /**
+     * Show only what can cast a shadow into a box around a point. Where the
+     * mesh is finer than `coarse` km, a shallower tile stands in for it.
+     */
+    prepareShadow(center, direction, radius, tall, coarse = 0) {
+      for (const tile of casters) tile.mesh.visible = false;
+      for (const tile of drawn) tile.mesh.visible = false;
+      casters.clear();
+      for (const tile of drawn) {
+        let from = tile;
+        while (from.parent?.mesh && from.parent.size < coarse * SEGMENTS) from = from.parent;
+        if (casters.has(from)) continue;
+        casters.add(from);
+        if (from !== tile) place(from);
+        const d = local.copy(from.bent).sub(center);
         const along = d.dot(direction);
         const across = Math.sqrt(Math.max(0, d.lengthSq() - along * along));
-        const r = tile.size * 0.75 + tile.peak;
-        tile.mesh.visible = across < radius * 1.45 + r && Math.abs(along) < radius * 4 + r;
+        from.mesh.visible = across < radius * 1.45 + from.radius && Math.abs(along) < tall + from.radius;
       }
     },
 
     restore() {
-      for (const tile of drawn) tile.mesh.visible = tile.inView;
+      for (const tile of casters) tile.mesh.visible = false;
+      casters.clear();
+      for (const { mesh, inView } of drawn) mesh.visible = inView;
     },
 
-    shadowMaterial,
-
-    /** Height in km (exaggerated, as drawn) of the ground in a direction */
-    getHeight(direction) {
+    /** Height of the ground in km, as drawn from a given altitude */
+    getHeight(direction, altitude = 1e3) {
       const { lat, lon } = directionToLatLon(direction);
       const mx = (lon + 180) / 360;
       const my = (1 - Math.asinh(Math.tan(lat * DEG)) / Math.PI) / 2;
       for (let z = MAX_ZOOM; z >= MIN_ZOOM; z--) {
-        const n = 2 ** z;
-        const x = Math.floor(mx * n);
-        const y = Math.floor(my * n);
+        const count = 2 ** z;
+        const x = Math.floor(mx * count);
+        const y = Math.floor(my * count);
         const tile = tiles.get(`${z}/${x}/${y}`);
-        if (tile?.heights) return sampleHeight(tile.heights, mx * n - x, my * n - y);
+        if (tile?.grid) {
+          return lift(Math.max(0, sampleGrid(tile.grid, tile.n, mx * count - x, my * count - y)), exaggeration(altitude));
+        }
       }
       return 0;
     },
+
+    dispose() { for (const worker of workers) worker.terminate(); },
   };
+}
+
+/** The photograph for a tile: its own, or the piece of a shallower one's */
+function photoOf(tile, texture, window) {
+  let from = tile;
+  while (!from.photo) from = from.parent;
+  texture.value = from.photo;
+  windowOf(tile, from, window);
+}
+/** Which part of a shallower tile this one covers: corner, size */
+function windowOf(tile, from, window) {
+  const n = 2 ** (tile.z - from.z);
+  window.set((tile.x / n) % 1, (tile.y / n) % 1, 1 / n);
 }
 
 const offset = new THREE.Matrix4();
 const local = new THREE.Vector3();
+const eye = new THREE.Vector3();
 const sphere = new THREE.Sphere();
 
-const HEIGHT_SIZE = 256;
-const heightCanvas = document.createElement('canvas');
-heightCanvas.width = heightCanvas.height = HEIGHT_SIZE;
-const heightCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
-
-/** Terrain-RGB to km above sea level, exaggerated. The seabed is left out. */
-function decodeHeights(bitmap) {
-  const heights = new Float32Array(HEIGHT_SIZE * HEIGHT_SIZE);
-  if (!bitmap) return heights;
-  heightCtx.drawImage(bitmap, 0, 0, HEIGHT_SIZE, HEIGHT_SIZE);
-  bitmap.close();
-  const { data } = heightCtx.getImageData(0, 0, HEIGHT_SIZE, HEIGHT_SIZE);
-  for (let i = 0; i < heights.length; i++) {
-    const metres = -10000 + (data[i * 4] * 65536 + data[i * 4 + 1] * 256 + data[i * 4 + 2]) * 0.1;
-    heights[i] = (Math.max(metres, 0) / 1000) * EXAGGERATION;
-  }
-  return heights;
-}
-
-/** Bilinear sample; pixel centres sit at (i + 0.5) / size */
-function sampleHeight(heights, u, v) {
-  const max = HEIGHT_SIZE - 1;
-  const x = Math.min(max, Math.max(0, u * HEIGHT_SIZE - 0.5));
-  const y = Math.min(max, Math.max(0, v * HEIGHT_SIZE - 0.5));
+function sampleGrid(grid, n, u, v) {
+  const x = Math.min(n - 1, Math.max(0, u * n - 0.5));
+  const y = Math.min(n - 1, Math.max(0, v * n - 0.5));
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  const x1 = Math.min(max, x0 + 1);
-  const y1 = Math.min(max, y0 + 1);
+  const x1 = Math.min(n - 1, x0 + 1);
+  const y1 = Math.min(n - 1, y0 + 1);
   const fx = x - x0;
   const fy = y - y0;
-  const at = (i, j) => heights[j * HEIGHT_SIZE + i];
-  return (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy)
-       + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy;
-}
-
-/** Full-resolution slopes, so relief is crisper than the mesh carrying it */
-function createSlopeTexture(tile, heights) {
-  const n = HEIGHT_SIZE;
-  const data = new Uint8Array(n * n * 4);
-  const spacing = tile.size / n;
-  for (let y = 0; y < n; y++) {
-    const up = Math.max(0, y - 1);
-    const down = Math.min(n - 1, y + 1);
-    for (let x = 0; x < n; x++) {
-      const left = Math.max(0, x - 1);
-      const right = Math.min(n - 1, x + 1);
-      const east = (heights[y * n + right] - heights[y * n + left]) / ((right - left) * spacing);
-      const north = (heights[up * n + x] - heights[down * n + x]) / ((down - up) * spacing);
-      const len = Math.hypot(east, north, 1);
-      const i = (y * n + x) * 4;
-      data[i] = 128 - (east / len) * 127;
-      data[i + 1] = 128 - (north / len) * 127;
-      data[i + 2] = heights[y * n + x] < 0.002 ? 255 : 0; // sea level
-      data[i + 3] = 255;
-    }
-  }
-  const texture = new THREE.DataTexture(data, n, n);
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
-  texture.needsUpdate = true;
-  return texture;
+  return (grid[y0 * n + x0] * (1 - fx) + grid[y0 * n + x1] * fx) * (1 - fy)
+       + (grid[y1 * n + x0] * (1 - fx) + grid[y1 * n + x1] * fx) * fy;
 }
 
 // Every tile has the same topology: a grid with a skirt around the edge
-const { gridIndex, gridUv, rim } = (() => {
-  const row = SEGMENTS + 1;
+const { gridIndex, gridUv } = (() => {
   const uv = [];
   const index = [];
-  for (let j = 0; j < row; j++) {
-    for (let i = 0; i < row; i++) uv.push(i / SEGMENTS, j / SEGMENTS);
+  for (let j = 0; j < ROW; j++) {
+    for (let i = 0; i < ROW; i++) uv.push(i / SEGMENTS, j / SEGMENTS);
   }
   for (let j = 0; j < SEGMENTS; j++) {
     for (let i = 0; i < SEGMENTS; i++) {
-      const a = j * row + i;
-      index.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
+      const a = j * ROW + i;
+      index.push(a, a + ROW, a + 1, a + 1, a + ROW, a + ROW + 1);
     }
   }
   const rim = [];
   for (let i = 0; i < SEGMENTS; i++) rim.push(i);
-  for (let j = 0; j < SEGMENTS; j++) rim.push(j * row + SEGMENTS);
-  for (let i = SEGMENTS; i > 0; i--) rim.push(SEGMENTS * row + i);
-  for (let j = SEGMENTS; j > 0; j--) rim.push(j * row);
+  for (let j = 0; j < SEGMENTS; j++) rim.push(j * ROW + SEGMENTS);
+  for (let i = SEGMENTS; i > 0; i--) rim.push(SEGMENTS * ROW + i);
+  for (let j = SEGMENTS; j > 0; j--) rim.push(j * ROW);
   rim.forEach((v, k) => {
     uv.push(uv[v * 2], uv[v * 2 + 1]);
     const next = (k + 1) % rim.length;
-    const s = row * row;
+    const s = ROW * ROW;
     index.push(v, s + k, rim[next], rim[next], s + k, s + next);
   });
   return {
     gridIndex: new THREE.BufferAttribute(new Uint16Array(index), 1),
     gridUv: new THREE.BufferAttribute(new Float32Array(uv), 2),
-    rim,
   };
 })();
 
-const vertexShader = /* glsl */ `
-  ${bendChunk}
-  out vec2 vUv;
-  out vec3 vLocal;
-  out vec3 vEarth;
-  uniform vec3 uCenter;
-  void main() {
-    vUv = uv;
-    vEarth = uCenter + position;
-    vec3 p = bendPoint((modelMatrix * vec4(position, 1.0)).xyz);
-    vLocal = p - cameraPosition;
-    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-  }
-`;
-
-const fragmentShader = /* glsl */ `
-  uniform sampler2D uSatellite;
-  uniform sampler2D uSlope;
-  in vec2 vUv;
-  in vec3 vLocal;
-  in vec3 vEarth;
-  layout(location = 0) out vec4 outAlbedo;
-  layout(location = 1) out vec4 outNormal;
-  layout(location = 2) out vec4 outDist;
-
-  void main() {
-    vec3 dir = normalize(vEarth);
-    vec3 east = normalize(vec3(dir.z, 0.0, -dir.x));
-    vec3 north = cross(dir, east);
-    vec3 slope = texture(uSlope, vUv).rgb;
-    vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
-    vec3 normal = normalize(east * s.x + north * s.y + dir * sqrt(max(1.0 - dot(s, s), 0.0)));
-
-    vec3 albedo = texture(uSatellite, vUv).rgb;
-    // Water: at sea level, and dark and bluer than it is red
-    float water = slope.b * smoothstep(-0.004, 0.012, albedo.b - albedo.r)
-                * (1.0 - smoothstep(0.10, 0.25, albedo.g));
-    outAlbedo = vec4(sqrt(albedo), 1.0);
-    outNormal = vec4(normal, water);
-    outDist = vec4(length(vLocal));
-  }
-`;
-
-function createShadowMaterial(uK) {
+function createShadowMaterial(shared) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    uniforms: { uK },
+    uniforms: { ...shared, uCenter: { value: new THREE.Vector3() } },
     vertexShader: /* glsl */ `
       ${bendChunk}
+      ${liftChunk}
+      in vec2 aHeight;
       void main() {
-        gl_Position = projectionMatrix * viewMatrix
-                    * vec4(bendPoint((modelMatrix * vec4(position, 1.0)).xyz), 1.0);
+        // Straight up from the tile's own frame is close enough at this scale
+        vec3 q = (modelMatrix * vec4(position, 1.0)).xyz;
+        q += normalize(q + vec3(0.0, R, 0.0)) * lift(max(aHeight.x, -0.0025));
+        gl_Position = projectionMatrix * viewMatrix * vec4(bendPoint(q), 1.0);
       }
     `,
     fragmentShader: 'void main() {}',
@@ -389,53 +563,74 @@ function createShadowMaterial(uK) {
   });
 }
 
-function buildMesh(tile, satellite, heights, uK, anisotropy) {
-  const row = SEGMENTS + 1;
-  const positions = new Float32Array((row * row + rim.length) * 3);
-  const p = new THREE.Vector3();
-  const { center } = tile;
-
-  // Vertices are relative to the tile centre: float32 is too coarse for
-  // Earth-sized coordinates up close
-  for (let j = 0; j < row; j++) {
-    const lat = tile.latAt(tile.y + j / SEGMENTS);
-    for (let i = 0; i < row; i++) {
-      const lon = ((tile.x + i / SEGMENTS) / tile.n) * 360 - 180;
-      latLonToDirection(lat, lon, p);
-      p.multiplyScalar(EARTH_RADIUS + sampleHeight(heights, i / SEGMENTS, j / SEGMENTS));
-      p.sub(center).toArray(positions, (j * row + i) * 3);
-    }
-  }
-
-  // Skirt: drop the rim down
-  const depth = Math.max(0.05, tile.size * 0.02);
-  rim.forEach((v, k) => {
-    p.fromArray(positions, v * 3).add(center);
-    p.setLength(p.length() - depth).sub(center).toArray(positions, (row * row + k) * 3);
-  });
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', gridUv);
-  geometry.setIndex(gridIndex);
-
-  const texture = new THREE.Texture(satellite);
+function photoTexture(bitmap, anisotropy) {
+  const texture = new THREE.Texture(bitmap);
   texture.flipY = false;
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = anisotropy;
   texture.needsUpdate = true;
-  texture.onUpdate = () => { satellite.close(); texture.onUpdate = null; };
+  texture.onUpdate = () => { bitmap.close(); texture.onUpdate = null; };
+  return texture;
+}
 
+function lampTexture({ lights, size }) {
+  const texture = new THREE.DataTexture(lights, size, size, THREE.RGFormat);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+const lightless = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat);
+lightless.needsUpdate = true;
+
+const white = new THREE.DataTexture(new Uint8Array([128, 128, 0, 255]), 1, 1);
+white.needsUpdate = true;
+
+function buildMesh(tile, { positions, heights, slope, n }, shared) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aHeight', new THREE.BufferAttribute(heights, 2));
+  geometry.setAttribute('uv', gridUv);
+  geometry.setIndex(gridIndex);
+
+  const slopes = new THREE.DataTexture(slope, n, n, THREE.RGBAFormat, slope instanceof Uint16Array ? THREE.HalfFloatType : THREE.UnsignedByteType);
+  slopes.magFilter = THREE.LinearFilter;
+  slopes.minFilter = THREE.LinearMipmapLinearFilter;
+  slopes.generateMipmaps = true;
+  slopes.needsUpdate = true;
+
+  const { site } = tile;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     uniforms: {
-      uK,
-      uCenter: { value: center },
-      uSatellite: { value: texture },
-      uSlope: { value: createSlopeTexture(tile, heights) },
+      ...shared,
+      uCenter: { value: tile.center },
+      uNoiseShift: { value: new THREE.Vector3(...tile.center.toArray().map((v) => v % NOISE_PERIOD)) },
+      uSatellite: { value: white },
+      uWindow: { value: new THREE.Vector3(0, 0, 1) },
+      uParentWindow: { value: new THREE.Vector3(0, 0, 1) },
+      uSlope: { value: slopes },
+      uParentSatellite: { value: white },
+      uParentSlope: { value: white },
+      uHasParent: { value: 0 },
+      uQuadrant: { value: new THREE.Vector2((tile.x & 1) / 2, (tile.y & 1) / 2) },
+      uCoarse: { value: new THREE.Vector2(tile.z < 8 ? 1 : 0, tile.z < 9 ? 1 : 0) },
+      uMorph: { value: 0 },
+      uFade: { value: 1 },
+      uVeiled: { value: new THREE.Vector2(tile.z < 13 ? 1 : tile.mapped ? 2 : 0, tile.z < 14 ? 1 : tile.parent?.mapped ? 2 : 0) },
+      uLit: { value: new THREE.Vector4() },
+      uStreets: { value: white },
+      uStreetWindow: { value: new THREE.Vector3(0, 0, 1) },
+      uParentStreets: { value: white },
+      uParentStreetWindow: { value: new THREE.Vector3(0, 0, 1) },
+      uBeds: { value: site?.beds ?? 0 },
+      uRock: { value: new THREE.Vector4(...(site?.rock ?? [0.2, 0.18, 0.15]), site ? 1 : 0) },
     },
-    vertexShader,
-    fragmentShader,
+    vertexShader: terrainVertex,
+    fragmentShader: terrainFragment,
     side: THREE.DoubleSide,
   });
 
@@ -443,13 +638,14 @@ function buildMesh(tile, satellite, heights, uK, anisotropy) {
   mesh.matrixAutoUpdate = false;
   mesh.matrixWorldAutoUpdate = false;
   mesh.frustumCulled = false;
+  mesh.visible = false;
   mesh.name = `tile-${tile.key}`;
   return mesh;
 }
 
 function disposeMesh(mesh) {
   mesh.geometry.dispose();
-  mesh.material.uniforms.uSatellite.value.dispose();
   mesh.material.uniforms.uSlope.value.dispose();
   mesh.material.dispose();
+  mesh.userData.chart?.dispose();
 }

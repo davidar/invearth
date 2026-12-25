@@ -1,0 +1,217 @@
+import { bendChunk, liftChunk } from './world.js';
+import { wavesChunk } from './sea.js';
+
+const place = /* glsl */ `
+  ${bendChunk}
+  ${liftChunk}
+  in vec2 aAt;
+  in vec4 aTall;           // the ground, height over it, whole height (dm); a number of its own
+  uniform vec3 uCenter;
+  uniform vec3 uEast;
+  uniform vec3 uNorth;
+  uniform float uSize;     // km across
+  uniform float uLowest;   // the lowest ground a building here stands on
+  uniform float uGrow;     // 0 to 1 as the tile comes in
+  uniform vec3 uReach;     // where buildings sink into the ground: from this part of it on, km, and km for tall ones
+  uniform float uStanding; // buildings this tall (dm) don't have to rise
+  uniform vec3 uFrom;      // the camera
+
+  // Where this corner is from the tile's centre, unbent
+  vec3 stand(out float high) {
+    vec2 at = (aAt / 16384.0 - 0.5) * vec2(uSize, -uSize);
+    vec3 up = normalize(uCenter);
+    vec3 foot = uEast * at.x + uNorth * at.y - up * dot(at, at) / (2.0 * R);
+    up = normalize(uCenter + foot);
+    foot += up * lift(uLowest + aTall.x * 1e-4);
+    float away = length(bendPoint((modelMatrix * vec4(foot, 1.0)).xyz) - uFrom);
+    // The tall ones show from further off
+    float reach = mix(uReach.y * clamp(0.62 + aTall.z * 1e-3, 0.62, 1.0), uReach.z, smoothstep(600.0, 1300.0, aTall.z));
+    float own = aTall.w / 65535.0;
+    float rise = (1.0 - smoothstep(reach * uReach.x, reach, away)) * (aTall.z >= uStanding ? 1.0 : smoothstep(own * 0.6, own * 0.6 + 0.4, uGrow));
+    high = aTall.y > 0.0 ? mix(-0.006, aTall.y * 1e-4, rise) : -0.006;
+    return foot + up * high;
+  }
+`;
+
+export const cityVertex = /* glsl */ `
+  ${place}
+  in vec2 aWall;
+  in vec4 aLook;
+  out vec3 vRel;
+  out vec3 vLocal;
+  out vec2 vTile;
+  out vec3 vWall;            // along the wall and up it, metres; how long it is
+  flat out vec3 vWhole;      // whole height, a number of its own, what kind
+  flat out vec3 vPaint;
+  void main() {
+    float high;
+    vRel = stand(high);
+    vTile = aAt / 16384.0;
+    vWall = vec3(aWall.x * 0.05, high * 1000.0, aWall.y * 0.05);
+    vWhole = vec3(aTall.z * 0.1, aTall.w / 65535.0, aLook.a);
+    vPaint = pow(aLook.rgb / 255.0, vec3(2.2)) * (vWall.z > 0.0 ? 0.70 : 1.0);
+    vec3 p = bendPoint((modelMatrix * vec4(vRel, 1.0)).xyz);
+    vLocal = p - cameraPosition;
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  }
+`;
+
+/** Footprints on the plants' map of the ground, with room around them: nothing grows there */
+export const cityChartVertex = /* glsl */ `
+  ${bendChunk}
+  ${wavesChunk}
+  in vec2 aAt;
+  uniform vec3 uCenter;
+  uniform vec3 uEast;
+  uniform vec3 uNorth;
+  uniform float uSize;
+  uniform vec3 uMapView;
+  uniform vec2 uNudge;
+  void main() {
+    vec2 at = (aAt / 16384.0 - 0.5) * vec2(uSize, -uSize);
+    vec3 q = (modelMatrix * vec4(uEast * at.x + uNorth * at.y - normalize(uCenter) * dot(at, at) / (2.0 * R), 1.0)).xyz;
+    gl_Position = vec4((toGround(q.xz) + uNudge + uMapView.xy) / uMapView.z, 0.0, 1.0);
+  }
+`;
+export const cityChartFragment = /* glsl */ `
+  layout(location = 0) out vec4 outGround;
+  layout(location = 1) out vec4 outColor;
+  void main() { outGround = outColor = vec4(0.0); }
+`;
+
+export const cityShadowVertex = /* glsl */ `
+  ${place}
+  void main() {
+    float high;
+    vec3 p = stand(high);
+    gl_Position = projectionMatrix * viewMatrix * vec4(bendPoint((modelMatrix * vec4(p, 1.0)).xyz), 1.0);
+  }
+`;
+
+export const cityFragment = /* glsl */ `
+  uniform sampler2D uPhoto;
+  uniform float uPlain;      // how much to trust the plain colour over the photograph
+  uniform float uDark;       // 0 by day, 1 once every lamp is on
+  uniform float uTime;
+  in vec3 vRel;
+  in vec3 vLocal;
+  in vec2 vTile;
+  in vec3 vWall;
+  flat in vec3 vWhole;
+  flat in vec3 vPaint;
+  layout(location = 0) out vec4 outAlbedo;
+  layout(location = 1) out vec4 outNormal;
+  layout(location = 2) out vec4 outDist;
+
+  float hash(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+  }
+  // How much of a pixel w wide around x lies between a and b, repeating
+  float between(float x, float w, float a, float b) {
+    float f = fract(x);
+    float sharp = clamp((f - a) / w + 0.5, 0.0, 1.0) - clamp((f - b) / w + 0.5, 0.0, 1.0);
+    return mix(sharp, b - a, smoothstep(0.35, 0.9, w));
+  }
+
+  void main() {
+    vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
+    float seed = vWhole.y;
+    int kind = int(vWhole.z + 0.5);
+    vec3 color = vPaint;
+    float glow = 0.0, glass = 0.0;
+
+    if (vWall.z < 0.05) {
+      // The roof, as photographed: the colour of its middle steadies a picture
+      // that was taken a little from the side
+      color = mix(texture(uPhoto, vTile).rgb, vPaint, uPlain);
+#ifdef LATTICE
+    } else if (kind == 5) {
+      // Iron, crossed and crossed again, gilt by its own lamps. From further off
+      // the crossings are drawn wider apart, so there's always sky between them
+      float px = max(length(fwidth(vWall.xy)), 0.02);
+      float cell = 6.0 * exp2(max(ceil(log2(px * 11.0 / 6.0)), 0.0)), bar = max(0.40, px * 0.5);
+      vec2 d = abs(fract(vec2(vWall.x + vWall.y, vWall.x - vWall.y) / cell) - 0.5) * cell;
+      float side = min(vWall.x, vWall.z - vWall.x), beam = abs(fract(vWall.y / (cell * 2.0)) - 0.5) * cell * 2.0;
+      float strut = min(min(d.x, d.y) * 0.707, min(beam, side * 0.55));
+      if (strut > bar) discard;
+      vec3 lamp = vPaint.b > vPaint.r ? vec3(0.42, 0.66, 1.0) : sqrt(vPaint / vPaint.r) * vec3(1.0, 0.72, 0.28);
+      float spark = step(0.992, hash(vec3(floor(vWall.xy / max(3.0, px * 1.5)), floor(vWhole.y * 99.0))));
+      // Lit from below, floor by floor
+      glow = uDark * (0.30 + 0.75 * exp(-mod(vWall.y, 57.6) / 17.0) + 2.5 * spark);
+      color = mix(vPaint, lamp, uDark);
+#endif
+    } else {
+      vec2 room = kind == 0 ? vec2(3.6, 2.9) : kind == 1 ? vec2(2.9, 3.0) : kind == 2 ? vec2(2.5, 3.5) : kind == 3 ? vec2(6.0, 3.6) : vec2(1.6, 3.8);
+      vec4 pane = kind == 0 ? vec4(0.34, 0.66, 0.34, 0.80) : kind == 1 ? vec4(0.27, 0.73, 0.28, 0.80) : kind == 2 ? vec4(0.20, 0.80, 0.24, 0.84)
+        : kind == 3 ? vec4(0.01, 0.99, 0.34, 0.88) : vec4(0.05, 0.95, 0.05, 0.95);
+      float rooms = max(floor(vWall.z / room.x + 0.4), 1.0), floors = max(floor(vWhole.x / room.y + 0.35), 1.0);
+      vec2 c = vec2(vWall.x / vWall.z * rooms, vWall.y / vWhole.x * floors);
+      vec2 w = max(fwidth(c), 1e-4);
+      float panes = between(c.x, w.x, pane.x, pane.y) * between(c.y, w.y, pane.z, pane.w);
+      if (vWall.y < 0.0 || c.y > floors - 0.02) panes = 0.0;
+      // Which of them have someone home. Seen from too far to tell rooms apart,
+      // whole blocks of rooms stand in for one
+      vec2 far = exp2(max(ceil(log2(w * 1.9)), 0.0));
+      float own = seed * 977.0 + floor(vWall.z * 7.0), storey = floor(c.y / far.y) + 0.5;
+      // Offices are lit by the hall, homes by the room
+      float run = kind < 2 ? 1.0 : 1.0 + floor(6.0 * hash(vec3(storey, own, 4.0)));
+      vec3 id = vec3(floor(c.x / max(far.x, run) + hash(vec3(storey, own, 8.0)) * step(1.5, run)) + 0.5, storey, own);
+      float r = hash(id), awake = (kind == 0 ? 0.36 : kind == 1 ? 0.30 : 0.22) * (0.35 + 1.3 * hash(vec3(seed * 131.0, 7.0, 3.0)));
+      if (kind >= 2 && far.y < 1.5 && hash(vec3(storey, seed * 311.0, 5.0)) < 0.08) awake = 0.85;   // the cleaners
+      // The more of them, the less any chance shows, but for the few bright ones
+      float number = far.x * far.y, many = clamp(number - 1.0, 0.0, 1.0);
+      float lit = mix(step(r, awake), awake * 0.5 + step(1.0 - min(awake * 0.7, 0.3), r) * 2.5 / sqrt(number), many) * smoothstep(r * 0.8, r * 0.8 + 0.2, uDark);
+      // Shops
+      bool shop = kind > 0 && vWall.y > 0.3 && vWall.y < 3.6 && vWhole.x > 7.0;
+      if (shop) { panes = max(panes, 0.75); lit = uDark * step(hash(vec3(floor(vWall.x / 7.0), seed * 91.0, 2.0)), 0.6) * 1.6; }
+      float warm = hash(id.yzx + 3.0);
+      vec3 lamp = kind < 2 ? mix(vec3(1.0, 0.50, 0.19), vec3(1.0, 0.74, 0.45), warm)
+        : mix(vec3(1.0, 0.64, 0.32), vec3(0.88, 0.94, 1.0), smoothstep(0.50, 0.95, warm * 0.35 + seed * 0.65));
+      // Floors show even where there are no windows
+      color *= 0.94 + 0.10 * hash(vec3(floor(c.y), seed * 57.0, 1.0));
+      color = mix(color, kind == 4 ? vPaint * 0.35 : vec3(0.030, 0.035, 0.042), panes * 0.88);
+      glass = panes * (kind >= 3 && !shop ? 1.0 : 1.0 - many);
+      // No two panes of a glass front hang quite the same way
+      if (kind >= 3) {
+        vec3 pane_ = vec3(floor(c.x * (kind == 3 ? 4.0 : 1.0)), floor(c.y), own);
+        n = normalize(n + (vec3(hash(pane_), hash(pane_.yzx), hash(pane_.zxy)) - 0.5) * 0.014 * (1.0 - many));
+      }
+      // Rooms are lit from their ceilings, and none like the next
+      float mood = hash(id.zxy);
+      float shine = panes * lit * mix((0.22 + 1.5 * mood * mood * mood) * mix(0.75 + 0.5 * smoothstep(pane.z, pane.w, fract(c.y)), 1.0, many), 0.70, many);
+      if (many < 1.0) {
+        // Curtains half drawn at home, window frames at work
+        float drawn = hash(id.yzx * 1.7), x = fract(c.x);
+        if (kind < 2) shine *= mix(1.0, 0.30 + 0.7 * smoothstep(drawn - w.x, drawn + w.x, x), step(0.35, mood));
+        else { float bars = between(c.x * (kind == 3 ? 4.0 : 2.0), w.x * (kind == 3 ? 4.0 : 2.0), 0.0, 0.10); shine *= 1.0 - bars * 0.8; }
+      }
+      // Light from the street climbs the walls
+      float street = uDark * (0.45 * exp(-max(vWall.y, 0.0) / 7.0) + 0.10 * exp(-max(vWall.y, 0.0) / 60.0) + 0.025);
+      vec3 light = lamp * shine + color * vec3(1.0, 0.62, 0.30) * street;
+      // Streets are deep, and see little of the sky
+      color *= mix(0.62, 1.0, smoothstep(0.0, 14.0, vWall.y));
+      float left = vWhole.x - vWall.y, px = max(length(fwidth(vWall.xy)), 0.02);
+      if (vWhole.x > 95.0) {
+        // The proudest light up their crowns; the tallest must warn aircraft
+        float proud = hash(vec3(seed * 53.0, 11.0, 6.0));
+        if (proud < 0.30) light += color * mix(vec3(1.0, 0.80, 0.55), vec3(0.60, 0.80, 1.0), step(0.24, proud)) * uDark * 2.4 * smoothstep(0.84, 0.90, vWall.y / vWhole.x) * exp(-mod(left, 9.0) / 9.0);
+        float big = max(0.8, px * 0.9);
+        if (vWhole.x > 150.0 && vWall.z > 9.0 && left < big * 1.4 && vWall.x < big) light = vec3(1.0, 0.03, 0.01) * uDark * (0.3 + 4.0 * smoothstep(0.35, 0.9, sin(uTime * 2.1 + seed * 40.0))) / (1.0 + px * 0.5);
+      }
+      glow = max(light.r, max(light.g, light.b));
+      if (glow > 0.004) {
+        // One number carries the light, the colour has to carry its hue
+        vec3 hue = light / glow;
+        color = mix(color, hue, clamp(glow * 6.0, 0.0, 1.0));
+        glow /= max(max(color.r, color.g), 1e-3);
+      }
+    }
+    outAlbedo = vec4(sqrt(clamp(color, 0.0, 1.0)), clamp(glow / 24.0, 0.0, 1.0));
+    // 3.7: coated glass. At night only where nobody is in
+    bool coated = kind >= 3 && kind < 5 && vWall.z >= 0.05 && glow < 0.02;
+    outNormal = vec4(n, glass > 0.5 && (uDark < 0.5 || coated) ? (kind >= 3 ? 3.7 : 4.0) : 2.0);
+    outDist = vec4(length(vLocal));
+  }
+`;

@@ -26,11 +26,29 @@ export class View {
   setSun(lat, lon) { latLonToDirection(lat, lon, this.sun); }
   get sunAltitude() { return Math.asin(THREE.MathUtils.clamp(this.dir.dot(this.sun), -1, 1)) / DEG; }
 
-  /** Earth-centred position, for streaming terrain */
-  get eye() { return this.dir.clone().multiplyScalar(EARTH_RADIUS + this.altitude); }
+  /** What we can see, for streaming terrain */
+  eye(aspect) {
+    const matrix = frameAt(this.dir).transpose()
+      .multiply(new THREE.Matrix4().makeTranslation(this.dir.clone().multiplyScalar(-EARTH_RADIUS)));
+    const camera = new THREE.PerspectiveCamera(Math.min(this.fov * 1.15, 150), aspect, 1e-3, 1e5);
+    camera.position.set(0, this.altitude, 0);
+    this.quaternion(camera.quaternion);
+    camera.updateMatrixWorld();
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+      camera.projectionMatrix.multiply(camera.matrixWorldInverse));
+    return { dir: this.dir.clone(), altitude: this.altitude, k: this.k, matrix, frustum };
+  }
 
   quaternion(target = new THREE.Quaternion()) {
     return target.setFromEuler(new THREE.Euler(this.pitch, -this.heading, -this.roll, 'YXZ'));
+  }
+
+  /** Point the camera: a rotation in the local frame */
+  setQuaternion(q) {
+    const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+    this.pitch = e.x;
+    this.heading = -e.y;
+    this.roll = -e.z;
   }
 
   /** Travel along a great circle, keeping the view steady about it */

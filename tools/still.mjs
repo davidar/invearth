@@ -1,28 +1,59 @@
-// node still.mjs outprefix WxH spec...   spec: film seconds, or place:N, or name={json pose}
-import { createRequire } from 'module'; import fs from 'fs';
-const { chromium } = createRequire('/var/home/david/.npm/_npx/9833c18b2d85bc59/node_modules/')('playwright-core');
-const [,, out, wh, ...specs] = process.argv; const [w,h]=wh.split('x').map(Number);
-const b = await chromium.connectOverCDP('http://localhost:9333');
-const p = await b.newPage({ viewport: { width: w, height: h } });
-const seen=new Set(); p.on('console', m => { const t=m.text(); if (/error|warn/i.test(m.type()) && !/404/.test(t) && !seen.has(t.slice(0,80))) { seen.add(t.slice(0,80)); console.log('[page]', t.slice(0,1500)); }});
-p.on('pageerror', e => console.log('[err]', e.stack.slice(0,500)));
-const t0=Date.now(); await p.goto('http://localhost:5199/?manual&scale=1');
-await p.waitForFunction(()=>window.invearth,null,{timeout:15000}).catch(()=>{console.log('never started');process.exit(1)});
-console.log('ready',Date.now()-t0);
-for (const s of specs) {
-  const r = await p.evaluate(async (s) => {
-    const I=window.invearth; let name;
-    if (/^[\d.]+$/.test(s)) { I.seek(Number(s)); name='t'+s; }
-    else if (s.startsWith('place:')) { I.explore(); I.view.bend=1; I.arrive(I.PLACES[s.slice(6)]); name='p'+s.slice(6); }
-    else { const i=s.indexOf('='); name=s.slice(0,i); const o=JSON.parse(s.slice(i+1)); I.explore(); I.view.bend=o.bend??1; I.arrive({heading:0,pitch:0,sun:[0,0],...o}); }
-    const t0=performance.now(); let n=0;
-    do { I.frame(1/30,{offline:true}); await new Promise(r=>setTimeout(r,10)); n++; } while ((n<8||!I.terrain.isSettled) && performance.now()-t0<14000);
-    const settled=I.terrain.isSettled, ms=performance.now()-t0;
-    const gl=I.renderer.getContext(), px=new Uint8Array(4); const f0=performance.now();
-    for(let i=0;i<24;i++){I.frame(1/30,{offline:true}); gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);}
-    const fms=(performance.now()-f0)/24; I.frame(1/30,{offline:true});
-    return {name,settled,settleMs:Math.round(ms),frameMs:+fms.toFixed(1),err:gl.getError(),img:I.renderer.domElement.toDataURL('image/jpeg',.93)};
-  }, s).catch(e=>({name:'fail',e:e.message.slice(0,400)}));
-  if (r.img) fs.writeFileSync(`${out}-${r.name}.jpg`, Buffer.from(r.img.split(',')[1],'base64')); delete r.img; console.log(JSON.stringify(r));
+// Still pictures of any moment, place or pose. The quickest way to see what a change does.
+//
+//   npx vite --port 5199 --strictPort
+//   google-chrome --headless=new --remote-debugging-port=9333 --use-angle=gl-egl about:blank
+//   node tools/still.mjs <out-prefix> <W>x<H> <what> [<what> ...]
+//
+// <what> is a time in the film in seconds, place:N (from lib/places.js, counting from 0), or a pose:
+//   'name={"lat":46,"lon":7.7,"above":0.5,"heading":240,"pitch":-10,"sun":[10,-60],"bend":1}'
+//
+// Environment: CDP (http://localhost:9333), URL (http://localhost:5199/), and PLAYWRIGHT, a
+// node_modules folder that has playwright-core, if this project's doesn't.
+import { createRequire } from 'module';
+import { writeFileSync } from 'fs';
+
+const { CDP = 'http://localhost:9333', URL: page_ = 'http://localhost:5199/', PLAYWRIGHT = import.meta.url } = process.env;
+const { chromium } = createRequire(PLAYWRIGHT)('playwright-core');
+const [,, out, size = '1920x1080', ...wanted] = process.argv;
+if (!wanted.length) {
+  console.error('node tools/still.mjs <out-prefix> <W>x<H> <seconds | place:N | name={pose}> ...');
+  process.exit(1);
 }
-await p.close(); process.exit(0);
+const [width, height] = size.split('x').map(Number);
+
+const browser = await chromium.connectOverCDP(CDP);
+const page = await browser.newPage({ viewport: { width, height } });
+page.on('pageerror', (e) => console.error('Page error:', e.message));
+await page.goto(`${page_}?manual&scale=1`);
+await page.waitForFunction(() => window.invearth, null, { timeout: 30000 });
+
+for (const what of wanted) {
+  const { name, settled, image } = await page.evaluate(async (what) => {
+    const I = window.invearth;
+    const at = what.indexOf('=');
+    const name = at > 0 ? what.slice(0, at) : what.replace(':', '-');
+    const pose = at > 0 ? { heading: 0, pitch: 0, sun: [0, 0], bend: 1, ...JSON.parse(what.slice(at + 1)) }
+      : what.startsWith('place:') ? { bend: 1, ...I.PLACES[what.slice(6)] } : null;
+    if (pose) I.explore();
+    const go = () => (pose ? I.arrive(pose) : I.seek(Number(what)));
+    go();
+    const start = performance.now();
+    let frames = 0;
+    // Wait for the ground, going back to the pose as it arrives
+    do {
+      I.frame(1 / 30, { offline: true });
+      if (pose && frames % 10 === 0) I.arrive(pose);
+      await new Promise((done) => { setTimeout(done, 10); });
+      frames++;
+    } while ((frames < 24 || !I.isSettled) && performance.now() - start < 20000);
+    const settled = I.isSettled;
+    go();
+    for (let i = 0; i < 25; i++) I.frame(1 / 30, { offline: true }); // and for the temporal filter
+    return { name, settled, image: I.renderer.domElement.toDataURL('image/jpeg', 0.93) };
+  }, what);
+  const file = `${out}-${name}.jpg`;
+  writeFileSync(file, Buffer.from(image.split(',')[1], 'base64'));
+  console.log(file, settled ? '' : '(still loading)');
+}
+await page.close();
+process.exit(0);

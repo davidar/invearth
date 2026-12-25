@@ -1,0 +1,203 @@
+import { bendChunk, liftChunk, toneChunk } from './world.js';
+
+export const terrainVertex = /* glsl */ `
+  ${bendChunk}
+  ${liftChunk}
+  in vec2 aHeight;        // true height, and the same as the parent tile has it; km
+  uniform vec3 uCenter;
+  uniform float uMorph;   // distance at which this tile takes over from its parent
+  uniform float uHasParent;
+  uniform float uFade;
+  out vec2 vUv;
+  out vec3 vLocal;        // from the camera, in the bent world
+  out vec3 vRel;          // from the tile's centre, unbent, in the Earth frame
+  out float vHeight;
+  out float vFine;
+  void main() {
+    vUv = uv;
+    vec3 up = normalize(uCenter + position);
+    vec3 flatPlace = bendPoint((modelMatrix * vec4(position, 1.0)).xyz);
+    vFine = 1.0;
+    if (uHasParent > 0.5) {
+      vFine = min(uFade, 1.0 - smoothstep(0.72, 1.0, length(flatPlace - cameraPosition) / uMorph));
+    }
+    vHeight = mix(aHeight.y, aHeight.x, vFine);
+    // The sea bed is only drawn just below the surface: its true depth is noted instead
+    vRel = position + up * lift(max(vHeight, -0.0025));
+    vec3 p = bendPoint((modelMatrix * vec4(vRel, 1.0)).xyz);
+    vLocal = p - cameraPosition;
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  }
+`;
+
+export const terrainFragment = /* glsl */ `
+  uniform sampler2D uSatellite;
+  uniform sampler2D uSlope;
+  uniform sampler2D uParentSatellite;
+  uniform sampler2D uParentSlope;
+  uniform highp sampler3D uNoise;
+  uniform vec3 uCenter;
+  uniform vec3 uNoiseShift;    // the tile's centre within the repeating noise
+  uniform vec3 uWindow;        // which part of the photograph is ours: corner, size
+  uniform vec3 uParentWindow;
+  uniform vec2 uQuadrant;
+  uniform vec2 uCoarse;        // whether this tile, and its parent, are the low-zoom imagery
+  uniform float uHasParent;
+  uniform vec4 uRock;          // colour of bare cliffs, and how much to use it
+  uniform float uBeds;         // layered sandstone, or columns of lava
+  uniform vec2 uVeiled;        // the photograph, and its parent's: 1 may be faded near the sea, 2 is certain of its water
+  uniform sampler2D uStreets;  // street lights: sodium, white
+  uniform sampler2D uParentStreets;
+  uniform vec3 uStreetWindow;
+  uniform vec3 uParentStreetWindow;
+  uniform vec4 uLit;           // how far these, and the parent's, have come on
+  in vec2 vUv;
+  in vec3 vLocal;
+  in vec3 vRel;
+  in float vHeight;
+  in float vFine;
+  layout(location = 0) out vec4 outAlbedo;
+  layout(location = 1) out vec4 outNormal;   // Earth frame; w: water 0..1
+  layout(location = 2) out vec4 outDist;
+
+  ${toneChunk}
+  ${liftChunk}
+  vec3 tone(vec3 c, float coarse) { return coarse < 0.5 ? c : calm(c); }
+
+  // From afar the photographs of small islands are faded into the sea. Where
+  // there's land, take the sea back out.
+  vec3 unveil(vec3 c, float land) {
+    const vec3 SEA = vec3(0.0012, 0.0044, 0.0116);
+    float veil = clamp((c.b - max(c.g * 0.6, c.r)) / 0.012, 0.0, 0.62) * land * (1.0 - smoothstep(0.03, 0.08, c.g));
+    return max(c - veil * SEA, 0.0) / (1.0 - veil) * mix(vec3(1.0), vec3(1.55, 1.05, 0.62), veil / 0.62);
+  }
+
+  // Streets in the shade of tall buildings come out as blue as canals. We have
+  // shadows of our own: where it's surely land, take the blue out
+  vec3 unshade(vec3 c, float land) {
+    float shade = smoothstep(0.002, 0.018, c.b - max(c.r, c.g * 0.92)) * (1.0 - smoothstep(0.10, 0.25, c.b)) * land;
+    return mix(c, vec3(1.08, 1.02, 0.94) * dot(c, vec3(0.3, 0.5, 0.2)) * 1.5, shade);
+  }
+  vec3 mend(vec3 c, float how, float land) { return how > 1.5 ? unshade(c, land) : how > 0.5 ? unveil(c, land) : c; }
+
+  float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+  float noise1(float x) {
+    float i = floor(x), f = fract(x);
+    return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f));
+  }
+
+  // Tilt a normal by a height field, from screen-space differences alone
+  vec3 bump(vec3 n, vec3 p, float h) {
+    vec3 dx = dFdx(p), dy = dFdy(p);
+    vec3 r1 = cross(dy, n), r2 = cross(n, dx);
+    float det = dot(dx, r1);
+    vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+    return normalize(abs(det) * n - g);
+  }
+
+  void main() {
+    vec3 dir = normalize(uCenter + vRel);
+    vec3 east = normalize(vec3(dir.z, 0.0, -dir.x));
+    vec3 north = cross(dir, east);
+    vec4 slope = texture(uSlope, vUv);
+    vec3 albedo = tone(texture(uSatellite, uWindow.xy + vUv * uWindow.z).rgb, uCoarse.x);
+    albedo = mend(albedo, uVeiled.x, 1.0 - slope.b);
+    if (uHasParent > 0.5 && vFine < 0.999) {
+      vec2 uv = uQuadrant + vUv * 0.5;
+      vec3 before = texture(uParentSatellite, uParentWindow.xy + uv * uParentWindow.z).rgb;
+      before = tone(before, uCoarse.y);
+      before = mend(before, uVeiled.y, 1.0 - texture(uParentSlope, uv).b);
+      albedo = mix(before, albedo, vFine);
+      slope = mix(texture(uParentSlope, uv), slope, vFine);
+    }
+    // Slopes that lay in shadow that day are nearly black in the photographs, or
+    // pure green. No land is
+    albedo += vec3(0.0125, 0.0150, 0.0090) * (1.0 - smoothstep(0.0, 0.030, dot(albedo, vec3(0.3, 0.6, 0.1)))) * (1.0 - slope.b);
+    albedo = mix(natural(albedo), albedo, slope.b);
+    vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
+    vec3 n = vec3(s, sqrt(max(1.0 - dot(s, s), 0.02)));
+    n.xy *= liftSlope(vHeight) / 3.0;   // slopes are stored at three times life
+    vec3 normal = normalize(east * n.x + north * n.y + dir * n.z);
+
+    // Sand is warm, water isn't; glint and surf in the photograph still count
+    float water = slope.b * (1.0 - smoothstep(0.02, 0.05, (albedo.r - albedo.b) * (1.0 - slope.b * 0.6)));
+
+    // Up close the photograph runs out: add grain, and make bare rock of the
+    // cliffs, where a photograph from above is only a smear
+    float px = length(fwidth(vRel));
+    float relief = 0.0;
+    float close = (1.0 - smoothstep(0.0025, 0.012, px)) * (1.0 - smoothstep(0.75, 0.96, water));
+    if (close > 0.0 && water < 0.99) {
+      vec3 ground = uNoiseShift + vRel - dir * lift(vHeight);
+      vec3 q = ground + dir * vHeight;
+      vec4 grain = texture(uNoise, q / 0.0078125);
+      vec4 coarse = texture(uNoise, q / 0.0625);
+      float slant = 1.0 - dot(normal, dir);
+      float steep = smoothstep(0.16, 0.34, slant + (coarse.b - 0.5) * 0.14) * uRock.a;
+      vec4 chip = texture(uNoise, q / 0.0021);
+      float near = 1.0 - smoothstep(0.0003, 0.0014, px);
+      // Every kind of relief is level on average, or there'd be a step wherever one
+      // gives way to another
+      const float MEAN = 0.45;
+      relief = ((coarse.g - MEAN) * 1.2 + (grain.g - MEAN) * 0.30) * 0.0006;
+      if (steep < 0.99) {
+        // Turf: rank tussocks, grazed lawns between them, and paler, drier spots
+        float green = (albedo.g - 0.5 * (albedo.r + albedo.b)) / (albedo.g + 0.004);
+        float turf = smoothstep(0.02, 0.12, green) * (1.0 - steep);
+        vec4 broad = texture(uNoise, q / 0.171);
+        float tuft = smoothstep(0.28, 0.78, coarse.g * 0.30 + grain.g * 0.42 + chip.g * 0.32);
+        vec3 sward = albedo * mix(vec3(0.46, 0.50, 0.44), vec3(1.42, 1.36, 1.22), tuft);
+        sward *= mix(vec3(0.80, 0.92, 0.84), vec3(1.30, 1.12, 0.90), smoothstep(0.35, 0.70, broad.g * 0.6 + coarse.a * 0.4));
+        albedo = mix(albedo, sward, turf * close);
+        relief += turf * ((grain.g - MEAN) * 0.45 + (chip.g - MEAN) * 0.16 * near) * 0.0006;
+      }
+      if (steep > 0.01) {
+        // Fluted downwards, bedded across, weathered in patches
+        vec4 flute = texture(uNoise, (ground + dir * vHeight * mix(0.14, 0.42, uBeds)) / 0.0625);
+        vec4 crag = texture(uNoise, (ground + dir * vHeight * mix(0.30, 0.95, uBeds) + 0.003) / 0.03125);
+        vec4 patches = texture(uNoise, q / 0.25);
+        float bed = vHeight * 1000.0 + (patches.a - 0.5) * 7.0 + (coarse.a - 0.5) * 2.4 + (grain.a - 0.5) * 0.8;
+        float beds = smoothstep(0.25, 0.75, noise1(bed * 0.31)) * 0.6 + smoothstep(0.35, 0.65, noise1(bed * 1.3 + 9.0)) * 0.4;
+        // Beds come and go; they aren't ruled lines
+        beds = mix(0.5, beds, uBeds * smoothstep(0.34, 0.62, coarse.b * 0.4 + crag.a * 0.3 + patches.b * 0.3) * smoothstep(0.35, 0.95, steep));
+        float hollow = flute.g * 0.36 + crag.g * 0.30 + grain.g * 0.20 + mix(0.5, chip.g, near) * 0.14;
+        vec3 rock = uRock.rgb * mix(vec3(0.62, 0.60, 0.60), vec3(1.30, 1.18, 1.04), smoothstep(0.30, 0.72, patches.g + (beds - 0.5) * 0.40 + (crag.r - 0.5) * 0.35));
+        rock *= 0.45 + 1.0 * smoothstep(0.25, 0.80, hollow) * (0.72 + 0.4 * beds);
+        // Scrub hangs on wherever it isn't too steep
+        float hold = smoothstep(0.50, 0.68, patches.a + (crag.b - 0.5) * 0.5 - (slant - 0.35) * 0.9 + smoothstep(0.02, 0.07, vHeight) * 0.10);
+        rock = mix(rock, vec3(0.040, 0.058, 0.024) * (0.55 + 1.1 * grain.b), hold);
+        albedo = mix(albedo, rock, steep * close);
+        relief = mix(relief, ((flute.g - MEAN) * 2.4 + (crag.g - MEAN) * 1.9 + (grain.g - MEAN) * 0.55 + (chip.g - MEAN) * 0.12 * near + (beds - 0.5) * 0.7) * 0.001, steep);
+      }
+      albedo *= 1.0 + close * ((grain.a - 0.5) * 0.7 + (coarse.b - 0.45) * 0.3);
+      // Black and wet where the waves reach
+      float dry = smoothstep(0.0015, 0.0062, vHeight + (coarse.a - 0.5) * 0.004);
+      albedo = mix(min(albedo, vec3(0.055, 0.050, 0.045)) * (0.4 + grain.g), albedo, max(dry, 1.0 - uRock.a * close));
+    }
+    // Out here, since there are no derivatives across the edge of a branch
+    normal = normalize(mix(normal, bump(normal, vRel, relief * close), close));
+
+    // Street lights, packed into what's left: 0 is unknown, then how bright, in
+    // the lower half for sodium and the upper for white
+    float street = 0.0;
+    if (uLit.x + uLit.y > 0.0) {
+      // From afar towns are drawn brighter than life; maps of whole roads already are
+      float gain = mix(1.0, 4.6, smoothstep(0.0005, 0.007, px));
+      vec2 lamps = texture(uStreets, uStreetWindow.xy + vUv * uStreetWindow.z).rg * (uLit.z < 0.0 ? 0.2 : mix(1.0, gain, uLit.z));
+      float on = uLit.x;
+      if (uLit.y > 0.5) {
+        lamps = mix(texture(uParentStreets, uParentStreetWindow.xy + vUv * uParentStreetWindow.z).rg * (uLit.w < 0.0 ? 0.2 : mix(1.0, gain, uLit.w)), lamps, min(on, vFine));
+        on = 1.0;
+      }
+      if (hash1(dot(gl_FragCoord.xy, vec2(0.7548777, 0.5698403)) + uLit.x) < on) {
+        float light = floor(sqrt(min(lamps.r + lamps.g, 1.0)) * 126.0 + 0.5);
+        street = ((lamps.g > lamps.r ? 128.0 : 1.0) + light) / 255.0;
+      }
+    }
+    // Depth, of which one value is set aside for lakes and rivers
+    float depth = vHeight > 0.0032 ? 254.0 / 255.0 : clamp(-vHeight / 0.018, 0.0, 1.0);
+    outAlbedo = vec4(sqrt(max(albedo, 0.0)), water > 0.01 ? depth : street);
+    outNormal = vec4(normal, water);
+    outDist = vec4(length(vLocal));
+  }
+`;

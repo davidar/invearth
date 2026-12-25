@@ -1,112 +1,127 @@
 import * as THREE from 'three';
-import { EARTH_RADIUS, frameAt } from './geo.js';
+import { EARTH_RADIUS, frameAt, bend, latLonToDirection } from './geo.js';
+import { SITES } from './sites.js';
+import { createGpu, createNoise } from './gpu.js';
+import { blueNoise, BLUE_SIZE } from './blue-noise.js';
+import { createSea } from './sea.js';
+import { createLighthouses } from './lighthouses.js';
+import { createTraffic } from './traffic.js';
 import {
-  fullscreenVertex, noiseFragment, cloudFragment, compositeFragment, taaFragment,
-  downsampleFragment, upsampleFragment, exposureFragment, finalFragment,
+  cloudFragment, cloudFilterFragment, taaFragment, downsampleFragment, upsampleFragment, exposureFragment, finalFragment,
 } from '../shaders/passes.js';
+import { compositeFragment } from '../shaders/composite.js';
 
-const { HalfFloatType, FloatType, LinearFilter, NearestFilter } = THREE;
-const NOISE_SIZE = 128;
-const SHADOW_SIZE = 2048;
+const { FloatType, LinearFilter, NearestFilter } = THREE;
+// How hard to work, from phones to proper graphics cards
+const LEVELS = [
+  { shadowSize: 1024, cloudSteps: 24, cloudScale: 0.5, mirror: 0, around: 0 },
+  { shadowSize: 2048, cloudSteps: 36, cloudScale: 0.5, mirror: 9, around: 6 },
+  { shadowSize: 2048, cloudSteps: 52, cloudScale: 1, mirror: 14, around: 10 },
+  { shadowSize: 4096, cloudSteps: 100, cloudScale: 1, mirror: 24, around: 20 },   // for rendering video
+];
+const CASCADES = [1, 6, 36];    // relative sizes
 const BLOOM_LEVELS = 7;
-const WAVE_PERIOD = 8; // km; matches swell() in the composite shader
+const SITE_DIRECTIONS = SITES.map((s) => latLonToDirection(s.lat, s.lon));
+const SKY_SIZE = [256, 256];
 
 /**
  * One frame:
- *   terrain -> G-buffer, sun -> shadow maps, clouds (half size)
- *   -> composite (all lighting) -> temporal filter -> bloom -> grade
+ *   terrain and everything standing on it -> G-buffer, sun -> shadow maps,
+ *   clouds (half size) -> composite (all lighting) -> temporal filter
+ *   -> bloom -> grade
  */
-export function createPipeline(renderer, terrain, maps) {
+export function createPipeline(renderer, maps, level = 2) {
   renderer.autoClear = false;
-  const screen = new THREE.Scene();
-  const screenCamera = new THREE.Camera();
-  const triangle = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position',
-    new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)));
-  triangle.frustumCulled = false;
-  screen.add(triangle);
-
-  const world = new THREE.Scene();
-  world.add(terrain.group);
-  world.matrixWorldAutoUpdate = false;
+  const gpu = createGpu(renderer);
+  const { u, pass, target, draw } = gpu;
+  let terrain = null;
+  let parts = [];                      // things with { group, prepare(frame) }
+  const land = new THREE.Scene();
+  const things = new THREE.Scene();
+  land.matrixWorldAutoUpdate = things.matrixWorldAutoUpdate = false;
   const camera = new THREE.PerspectiveCamera();
 
-  function pass(fragmentShader, uniforms) {
-    return new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: fullscreenVertex, fragmentShader, uniforms,
-      depthTest: false, depthWrite: false, toneMapped: false,
-    });
-  }
-  function draw(material, target, layer = 0) {
-    triangle.material = material;
-    renderer.setRenderTarget(target, layer);
-    renderer.render(screen, screenCamera);
-  }
-  const u = (value) => ({ value });
-  const target = (w, h, options = {}) => new THREE.WebGLRenderTarget(w, h, {
-    type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter,
-    depthBuffer: false, generateMipmaps: false, ...options,
-  });
-
-  // --- noise volume ---
-  const noise = new THREE.WebGL3DRenderTarget(NOISE_SIZE, NOISE_SIZE, NOISE_SIZE, {
-    depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter,
-  });
-  for (const axis of ['wrapS', 'wrapT', 'wrapR']) noise.texture[axis] = THREE.RepeatWrapping;
-  const noisePass = pass(noiseFragment, { uSlice: u(0) });
-  for (let i = 0; i < NOISE_SIZE; i++) {
-    noisePass.uniforms.uSlice.value = (i + 0.5) / NOISE_SIZE;
-    draw(noisePass, noise, i);
-  }
-  noisePass.dispose();
-
   // --- shared uniforms ---
+  const blue = new THREE.DataTexture(blueNoise(), BLUE_SIZE, BLUE_SIZE, THREE.RedFormat);
+  blue.needsUpdate = true;
   const shared = {
     uK: u(0), uAlt: u(0), uFrame: u(new THREE.Matrix3()), uSun: u(new THREE.Vector3()),
     uTime: u(0), uCamRot: u(new THREE.Matrix3()), uTan: u(new THREE.Vector2()),
     uJitter: u(new THREE.Vector2()), uResolution: u(new THREE.Vector2()), uFrameIndex: u(0),
-    uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uNoise: u(noise.texture),
+    uPixel: u(0.001), uAirDensity: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uNoise: u(createNoise(gpu)), uBlue: u(blue),
   };
 
-  // --- shadow maps ---
-  const shadows = [0, 1].map(() => {
-    const depthTexture = new THREE.DepthTexture(SHADOW_SIZE, SHADOW_SIZE, THREE.UnsignedIntType);
-    depthTexture.compareFunction = THREE.LessEqualCompare;
-    depthTexture.minFilter = depthTexture.magFilter = LinearFilter;
-    return {
-      camera: new THREE.OrthographicCamera(),
-      matrix: new THREE.Matrix4(),
-      target: new THREE.WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { depthTexture }),
-    };
-  });
-
-  // Allocate them now: the composite binds them even before the first use
-  for (const s of shadows) {
-    renderer.setRenderTarget(s.target);
+  // --- shadow maps: three cascades sharing one texture ---
+  let { shadowSize, cloudSteps, cloudScale } = LEVELS[level];
+  const shadowTexture = new THREE.DepthTexture(shadowSize * 2, shadowSize * 2, THREE.UnsignedIntType);
+  shadowTexture.compareFunction = THREE.LessEqualCompare;
+  shadowTexture.minFilter = shadowTexture.magFilter = LinearFilter;
+  const shadowTarget = new THREE.WebGLRenderTarget(shadowSize * 2, shadowSize * 2, { depthTexture: shadowTexture });
+  shadowTarget.scissorTest = true;
+  const shadows = CASCADES.map((scale, i) => ({
+    scale,
+    corner: [i & 1, i >> 1],
+    camera: new THREE.OrthographicCamera(),
+    matrix: new THREE.Matrix4(),
+  }));
+  // Allocate now: the composite binds it even before the first use
+  function clearShadows() {
+    shadowTarget.scissor.set(0, 0, shadowSize * 2, shadowSize * 2);
+    renderer.setRenderTarget(shadowTarget);
     renderer.clear();
   }
+  clearShadows();
 
-  const clouds = pass(cloudFragment, { ...shared, uGDist: u(null), uResolution: u(new THREE.Vector2()) });
-  const composite = pass(compositeFragment, {
+  const clouds = pass(cloudFragment, {
+    ...shared, uGDist: u(null), uResolution: u(new THREE.Vector2()), uSteps: u(cloudSteps),
+  });
+  const sea = createSea(gpu, shared, level);
+  const lighthouses = createLighthouses(shared);
+  const traffic = createTraffic(shared);
+  const canAdd = renderer.extensions.has('EXT_float_blend'); // lights are added to a float texture
+  const waters = new THREE.Scene();
+  waters.matrixWorldAutoUpdate = false;
+  waters.add(sea.group);
+
+  const everywhere = {
     ...shared,
-    uGAlbedo: u(null), uGNormal: u(null), uGDist: u(null), uCloudLight: u(null), uCloudDepth: u(null),
     uMercator: u(maps.mercator ?? maps.marble), uMarble: u(maps.marble), uNightMap: u(maps.night),
     uHasMercator: u(maps.mercator ? 1 : 0),
-    uShadow0: u(shadows[0].target.depthTexture), uShadow1: u(shadows[1].target.depthTexture),
-    uShadowMat0: u(shadows[0].matrix), uShadowMat1: u(shadows[1].matrix), uShadowOn: u(0), uShadowBias: u(new THREE.Vector2()),
-    uAirDensity: u(1), uNoiseOrigin: u(new THREE.Vector3()), uStars: u(1),
+  };
+  const sky = target(...SKY_SIZE, {
+    generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
   });
-  const taa = pass(taaFragment, {
-    ...shared, uCurrent: u(null), uHistory: u(null), uPrevRigid: u(new THREE.Matrix4()),
-    uPrevCamRot: u(new THREE.Matrix3()), uPrevAlt: u(0), uPrevK: u(0),
-    uPrevTan: u(new THREE.Vector2()), uReset: u(1),
+  const panorama = pass(compositeFragment, everywhere, { PANORAMA: 1 });
+  const composite = pass(compositeFragment, {
+    ...everywhere,
+    uGAlbedo: u(null), uGNormal: u(null), uGDist: u(null), uSea: u(null), uSky: u(sky.texture),
+    uCloudLight: u(null), uCloudDepth: u(null),
+    uShadowMap: u(shadowTexture), uShadowMat: u(shadows.map((s) => s.matrix)),
+    uShadowOn: u(0), uShadowBias: u(new THREE.Vector3()), uMirror: u(LEVELS[level].mirror), uAround: u(LEVELS[level].around),
+  });
+  const past = {
+    uPrevRigid: u(new THREE.Matrix4()), uPrevConvex: u(new THREE.Matrix4()), uPrevCamRot: u(new THREE.Matrix3()),
+    uPrevAlt: u(0), uPrevK: u(0), uPrevTan: u(new THREE.Vector2()), uReset: u(1),
+  };
+  const taa = pass(taaFragment, { ...shared, ...past, uCurrent: u(null), uHistory: u(null), uFresh: u(0) });
+  const settle = pass(cloudFilterFragment, {
+    ...shared, ...past, uLight: u(null), uDepth: u(null), uLightBefore: u(null), uDepthBefore: u(null),
   });
   const down = pass(downsampleFragment, { uInput: u(null), uFirst: u(0) });
   const up = pass(upsampleFragment, { uInput: u(null), uBase: u(null) });
-  const expose = pass(exposureFragment, { uInput: u(null), uPrevious: u(null), uRate: u(1), uMax: u(1) });
+  const expose = pass(exposureFragment, { uInput: u(null), uPrevious: u(null), uRate: u(1), uMax: u(1), uTown: u(0), uNightMap: u(maps.night), uHere: u(new THREE.Vector2()) });
   const final = pass(finalFragment, {
-    uInput: u(null), uBloom: u(null), uExposure: u(null), uFade: u(1),
+    uInput: u(null), uBloom: u(null), uAround: u(null), uExposure: u(null), uFade: u(1),
     uFrameIndex: shared.uFrameIndex, uAspect: u(1),
   });
+
+  // Several moments blended into one, for rendering video
+  const add = pass('uniform sampler2D uInput; uniform float uWeight; in vec2 vUv; out vec4 outColor; void main() { outColor = texture(uInput, vUv) * uWeight; }',
+    { uInput: u(null), uWeight: u(1) });
+  add.blending = THREE.CustomBlending;
+  add.blendSrc = add.blendDst = THREE.OneFactor;
+  add.transparent = true;
+  let adapt = true;                    // eyes start afresh after a cut
 
   const exposures = [0, 1].map(() => target(1, 1, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter }));
   let buffers = null;
@@ -124,10 +139,16 @@ export function createPipeline(renderer, terrain, maps) {
     gbuffer.textures[0].type = THREE.UnsignedByteType;
     gbuffer.textures[2].type = FloatType;
     gbuffer.textures[2].format = THREE.RedFormat;
-    const cw = Math.ceil(w / 2);
-    const ch = Math.ceil(h / 2);
-    const cloud = target(cw, ch, { count: 2 });
-    cloud.textures[1].minFilter = cloud.textures[1].magFilter = NearestFilter;
+    const cw = Math.ceil(w * cloudScale);
+    const ch = Math.ceil(h * cloudScale);
+    const skies = [0, 1, 2].map(() => { // as marched, and settled, now and before
+      const t = target(cw, ch, { count: 2 });
+      t.textures[1].minFilter = t.textures[1].magFilter = NearestFilter;
+      return t;
+    });
+    const seas = target(w, h, {
+      type: FloatType, depthBuffer: true, minFilter: NearestFilter, magFilter: NearestFilter,
+    });
     const lit = target(w, h, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter });
     const history = [target(w, h), target(w, h)];
     const downs = [];
@@ -137,20 +158,22 @@ export function createPipeline(renderer, terrain, maps) {
       downs.push(target(...size));
       if (i < BLOOM_LEVELS - 1) ups.push(target(...size));
     }
-    buffers = { gbuffer, cloud, lit, history, downs, ups, all: [gbuffer, cloud, lit, ...history, ...downs, ...ups] };
+    buffers = { gbuffer, skies, seas, lit, history, downs, ups, all: [gbuffer, ...skies, seas, lit, ...history, ...downs, ...ups] };
     shared.uResolution.value.set(w, h);
     clouds.uniforms.uResolution.value.set(cw, ch);
-    taa.uniforms.uReset.value = 1;
+    past.uReset.value = 1;
   }
 
   // --- per-frame state ---
   let frameIndex = 0;
   let previous = null;
+  const hidden = new THREE.MeshBasicMaterial({ visible: false });
   const rotation = new THREE.Matrix4();
   const earthToLocal = new THREE.Matrix4();
   const frustum = new THREE.Frustum();
   const m4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
+  const away = new THREE.Vector3();
 
   function halton(i, b) {
     let f = 1;
@@ -159,39 +182,165 @@ export function createPipeline(renderer, terrain, maps) {
     return r;
   }
 
-  function renderShadows(view, sunLocal, forward) {
+  /** Swap materials, and shapes where there are simpler ones: 0 to look at, 1 and 2 for near and far shadows */
+  function wear(outfit, shape = 0) {
+    things.traverse((mesh) => {
+      const material = mesh.userData[outfit];
+      if (material !== undefined) mesh.material = material ?? hidden;
+      if (mesh.userData.shapes) mesh.geometry = mesh.userData.shapes[shape];
+    });
+  }
+  /** Of the things that know how big they are, show those that pass a test */
+  function sift(test) {
+    for (const { group } of parts) {
+      for (const mesh of group.children) if (mesh.userData.sphere) mesh.visible = mesh.userData.on && test(mesh.userData.sphere, mesh.userData.seen);
+    }
+  }
+
+  function renderShadows(frame, blend) {
+    const { view, forward } = frame;
+    const sunLocal = frame.sunLocal.clone();
+    if (blend) {
+      // Every moment sees another point of the sun's disc, so shadows soften with distance
+      const [i, n] = blend;
+      const [angle, off] = [i * 2.39996, 0.00465 * Math.sqrt((i + 0.5) / n)];
+      const side = new THREE.Vector3(1, 0, 0).cross(sunLocal).normalize();
+      const other = side.clone().cross(sunLocal);
+      sunLocal.addScaledVector(side, Math.cos(angle) * off).addScaledVector(other, Math.sin(angle) * off).normalize();
+    }
     const on = view.altitude < 160 && sunLocal.y > -0.05;
     composite.uniforms.uShadowOn.value = on ? 1 : 0;
     if (!on) return;
-    world.overrideMaterial = terrain.shadowMaterial;
-    const near = 9 + view.altitude * 0.9;
-    composite.uniforms.uShadowBias.value.set(1, 6).multiplyScalar((near * 2 * 2.5) / SHADOW_SIZE);
-    [near, near * 6].forEach((radius, i) => {
-      const s = shadows[i];
-      const center = new THREE.Vector3(forward.x, 0, forward.z).multiplyScalar(radius * 0.72);
-      const flat = center.length();
-      center.y = 0.5 * flat * flat * view.k; // follow the bend of the ground
-      s.camera.position.copy(center).addScaledVector(sunLocal, radius * 3);
-      s.camera.up.set(Math.abs(sunLocal.y) > 0.99 ? 1 : 0, Math.abs(sunLocal.y) > 0.99 ? 0 : 1, 0);
-      s.camera.lookAt(center);
-      s.camera.left = s.camera.bottom = -radius;
-      s.camera.right = s.camera.top = radius;
-      s.camera.near = 0;
-      s.camera.far = radius * 6;
-      s.camera.updateProjectionMatrix();
-      s.camera.updateMatrixWorld();
-      s.matrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
-        .multiply(s.camera.projectionMatrix).multiply(s.camera.matrixWorldInverse);
-      terrain.prepareShadow(center, sunLocal, radius);
-      renderer.setRenderTarget(s.target);
+    const nearest = 0.22 + 1.1 * frame.clearance + view.altitude * 0.1;
+    const texel = (nearest * 2) / shadowSize;
+    composite.uniforms.uShadowBias.value.fromArray(CASCADES).multiplyScalar(texel * 2.2);
+    land.overrideMaterial = terrain.shadowMaterial;
+    const flat = new THREE.Vector3(forward.x, 0, forward.z);
+    for (const { scale, corner, camera: eye, matrix } of shadows) {
+      const radius = nearest * scale;
+      const center = flat.clone().multiplyScalar(radius * 0.72);
+      center.y = 0.5 * center.lengthSq() * view.k + frame.groundHeight; // follow the bend of the ground
+      const tall = Math.max(radius * 3, 14);
+      eye.position.copy(center).addScaledVector(sunLocal, tall);
+      const steep = Math.abs(sunLocal.y) > 0.99;
+      eye.up.set(steep ? 1 : 0, steep ? 0 : 1, 0);
+      eye.lookAt(center);
+      eye.updateMatrixWorld();
+      // Move in whole texels against the ground, or edges crawl as we fly
+      const step = (radius * 2) / shadowSize;
+      const pin = frame.anchor.clone().applyMatrix4(eye.matrixWorldInverse);
+      const dx = pin.x - Math.floor(pin.x / step) * step;
+      const dy = pin.y - Math.floor(pin.y / step) * step;
+      eye.left = -radius + dx;
+      eye.right = radius + dx;
+      eye.bottom = -radius + dy;
+      eye.top = radius + dy;
+      eye.near = 0;
+      eye.far = tall * 2;
+      eye.updateProjectionMatrix();
+      matrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
+        .multiply(eye.projectionMatrix).multiply(eye.matrixWorldInverse);
+      terrain.prepareShadow(center, sunLocal, radius, tall, scale > 1 ? step * 2.5 : 0);
+      shadowTarget.viewport.set(corner[0] * shadowSize, corner[1] * shadowSize, shadowSize, shadowSize);
+      shadowTarget.scissor.copy(shadowTarget.viewport);
+      renderer.setRenderTarget(shadowTarget);
       renderer.clear();
-      renderer.render(world, s.camera);
-    });
-    world.overrideMaterial = null;
+      renderer.render(land, eye);
+      if (scale < 30) {
+        wear('shadow', scale > 1 ? 2 : 1);
+        sift((s) => {
+          if (s.radius > 1) return true;
+          const d = away.subVectors(s.center, center);
+          const along = d.dot(sunLocal);
+          return Math.sqrt(Math.max(0, d.lengthSq() - along * along)) < radius * 1.45 + s.radius;
+        });
+        renderer.render(things, eye);
+      }
+    }
+    land.overrideMaterial = null;
     terrain.restore();
   }
 
-  function render(view, { time, dt, fade = 1, cut = false, groundHeight = 0, outWidth, outHeight }) {
+  // One depth buffer can't span a railing and a continent. Draw what's beyond
+  // `split` first, then start the depth afresh for what's nearer.
+  function renderWorld() {
+    const { near, far, position } = camera;
+    const split = near * 1200;
+    if (split < 300) {
+      range(split * 0.99, far);
+      terrain.only((tile) => tile.near + tile.radius * 2 > split);
+      sift((s, seen) => seen && s.center.distanceTo(position) + s.radius > split * 0.99);
+      renderer.render(land, camera);
+      renderer.render(things, camera);
+      renderer.clearDepth();
+      range(near, split);
+      terrain.only((tile) => tile.near < split);
+    }
+    sift((s, seen) => seen && (split >= 300 || s.center.distanceTo(position) - s.radius < split));
+    renderer.render(land, camera);
+    renderer.render(things, camera);
+    range(near, far);
+    terrain.restore();
+  }
+  function range(near, far) {
+    const e = camera.projectionMatrix.elements;
+    e[10] = -(far + near) / (far - near);
+    e[14] = (-2 * far * near) / (far - near);
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
+
+  // Somewhere fixed to the ground, to pin patterns to
+  const anchorDir = new THREE.Vector3(0, 0, 0);
+  function placeAnchor(view, frame) {
+    const near = SITE_DIRECTIONS.findIndex((d) => d.angleTo(view.dir) * EARTH_RADIUS < 300);
+    frame.site = SITES[near] ?? null;
+    if (near >= 0) anchorDir.copy(SITE_DIRECTIONS[near]);
+    else if (anchorDir.angleTo(view.dir) * EARTH_RADIUS > 300 || anchorDir.lengthSq() < 0.5) anchorDir.copy(view.dir);
+    const p = frame.anchor.copy(anchorDir).multiplyScalar(EARTH_RADIUS).applyMatrix4(frame.matrix);
+    bend(p, view.k, p);
+    // The camera on a flat map centred there, and how the map is turned
+    const axes = frameAt(anchorDir).elements;
+    const flat = (d) => {
+      const e = d.x * axes[0] + d.y * axes[1] + d.z * axes[2];
+      const s = d.x * axes[8] + d.y * axes[9] + d.z * axes[10];
+      const rho = Math.hypot(e, s);
+      const f = rho > 1e-12 ? (Math.atan2(rho, d.dot(anchorDir)) / rho) * EARTH_RADIUS : EARTH_RADIUS;
+      return [e * f, s * f];
+    };
+    const [x, z] = flat(view.dir);
+    const east = new THREE.Vector3().setFromMatrixColumn(rotation, 0);
+    const [ex, ez] = flat(view.dir.clone().addScaledVector(east, 1e-4).normalize());
+    const len = Math.hypot(ex - x, ez - z);
+    frame.ground = { x, z, cos: (ex - x) / len, sin: (ez - z) / len };
+  }
+
+  /** How this frame's view relates to the last one's */
+  function compare(view, cut) {
+    const { k } = view;
+    // Between two frames of constant curvature the world just
+    // rolls about its centre, so reprojection is one rigid transform, worked
+    // out here in double precision.
+    if (previous) {
+      const roll = previous.rotation.clone().transpose().multiply(rotation);
+      const s = k > 0 ? 1 : -1;
+      if (s > 0) { // the hollow world is the mirror image, up for down
+        const mirror = new THREE.Matrix4().makeScale(1, -1, 1);
+        roll.premultiply(mirror).multiply(mirror);
+      }
+      const c = 1 / k;
+      past.uPrevRigid.value.makeTranslation(0, c, 0).multiply(roll).multiply(m4.makeTranslation(0, -c, 0));
+      const shift = view.dir.clone().sub(previous.dir).multiplyScalar(EARTH_RADIUS);
+      past.uPrevConvex.value.copy(previous.rotation).transpose()
+        .multiply(m4.makeTranslation(shift)).multiply(rotation);
+      past.uPrevCamRot.value.copy(previous.camRot);
+      past.uPrevAlt.value = previous.alt;
+      past.uPrevK.value = previous.k;
+      past.uPrevTan.value.copy(previous.tan);
+    }
+    if (!previous || cut) past.uReset.value = 1;
+  }
+
+  function render(view, { time, dt, fade = 1, cut = false, offline = false, blend = null, groundHeight = 0, outWidth, outHeight }) {
     frameIndex++;
     const { k } = view;
     const aspect = width / height;
@@ -205,14 +354,28 @@ export function createPipeline(renderer, terrain, maps) {
     camera.quaternion.copy(quat);
     camera.fov = view.fov;
     camera.aspect = aspect;
-    camera.near = THREE.MathUtils.clamp((view.altitude - groundHeight) * 0.2, 0.04, 100);
+    const clearance = Math.max(view.altitude - groundHeight, 0.0015);
+    camera.near = Math.min(clearance * 0.2, 100);
     camera.far = 4 * EARTH_RADIUS + view.altitude;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    terrain.prepare(frustum, k, earthToLocal);
+    const frame = {
+      view, k, frustum, camera, time, dt, offline, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
+      matrix: earthToLocal, still: cut || !previous,
+      sunLocal: view.sun.clone().applyMatrix4(m4.copy(rotation).transpose()),
+      forward: new THREE.Vector3(0, 0, -1).applyQuaternion(quat),
+      anchor: new THREE.Vector3(),
+    };
+    placeAnchor(view, frame);
+    sea.locate(frame);
+    shared.uFrame.value.setFromMatrix4(rotation);
+    shared.uTime.value = time % 3600;
+    shared.uPixel.value = (2 * Math.tan(THREE.MathUtils.degToRad(view.fov / 2))) / height; // its angle
+    terrain.prepare(frame);
+    for (const part of parts) part.prepare(frame);
 
-    const j = (frameIndex % 16) + 1;
+    const j = blend ? blend[0] + 1 : (frameIndex % 16) + 1;
     const jx = (halton(j, 2) * 2 - 1) / width;
     const jy = (halton(j, 3) * 2 - 1) / height;
     camera.projectionMatrix.elements[8] -= jx;
@@ -229,68 +392,85 @@ export function createPipeline(renderer, terrain, maps) {
     shared.uTan.value.set(tan * aspect, tan);
     shared.uJitter.value.set(jx, jy);
     shared.uFrameIndex.value = frameIndex;
-    composite.uniforms.uNoiseOrigin.value.copy(view.dir).multiplyScalar(EARTH_RADIUS);
-    for (const c of ['x', 'y', 'z']) composite.uniforms.uNoiseOrigin.value[c] %= WAVE_PERIOD;
-
-    const sunLocal = view.sun.clone().applyMatrix4(m4.copy(rotation).transpose());
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
-
     // Geometry
     renderer.setClearColor(0x000000, 0);
     renderer.setRenderTarget(buffers.gbuffer);
     renderer.clear();
-    renderer.render(world, camera);
-    renderShadows(view, sunLocal, forward);
+    wear('look');
+    renderWorld();
+    renderShadows(frame, blend);
+    sea.update(frame, terrain.isWet(8));
+    if (shared.uSeaOn.value) {
+      renderer.setRenderTarget(buffers.seas);
+      renderer.clear();
+      range(Math.min(camera.near, 0.02), 60);
+      renderer.render(waters, camera);
+      range(camera.near, camera.far);
+    }
 
     const [albedo, normal, dist] = buffers.gbuffer.textures;
     clouds.uniforms.uGDist.value = dist;
-    draw(clouds, buffers.cloud);
+    const [marched, ...settled] = buffers.skies;
+    draw(clouds, marched);
+    compare(view, cut);
+    const [skyBefore, skyNow] = [settled[frameIndex & 1], settled[1 - (frameIndex & 1)]];
+    [settle.uniforms.uLight.value, settle.uniforms.uDepth.value] = marched.textures;
+    [settle.uniforms.uLightBefore.value, settle.uniforms.uDepthBefore.value] = skyBefore.textures;
+    draw(settle, skyNow);
+
+    // The hollow world gets thinner air: the real thing would hide too much
+    // Thin air shows the land through it: from space, and across the hollow world
+    const { lerp, smoothstep } = THREE.MathUtils;
+    const high = smoothstep(Math.log10(view.altitude), 1.3, 3);
+    shared.uAirDensity.value = lerp(lerp(0.78, 0.36, high), lerp(0.42, 0.24, high), smoothstep(view.bend, -0.6, 0.6));
+    // The day sky drowns the stars, unless we're above it
+    shared.uStars.value = Math.max(1 - THREE.MathUtils.smoothstep(view.sunAltitude, -16, -4),
+      THREE.MathUtils.smoothstep(view.altitude, 30, 120));
+    draw(panorama, sky);
 
     const cu = composite.uniforms;
     cu.uGAlbedo.value = albedo;
     cu.uGNormal.value = normal;
     cu.uGDist.value = dist;
-    cu.uCloudLight.value = buffers.cloud.textures[0];
-    cu.uCloudDepth.value = buffers.cloud.textures[1];
-    // The hollow world gets thinner air: the real thing would hide too much
-    cu.uAirDensity.value = THREE.MathUtils.lerp(1, 0.42, THREE.MathUtils.smoothstep(view.bend, -0.6, 0.6));
-    // The day sky drowns the stars, unless we're above it
-    cu.uStars.value = Math.max(1 - THREE.MathUtils.smoothstep(view.sunAltitude, -16, -4),
-      THREE.MathUtils.smoothstep(view.altitude, 30, 120));
+    cu.uSea.value = buffers.seas.texture;
+    [cu.uCloudLight.value, cu.uCloudDepth.value] = skyNow.textures;
     draw(composite, buffers.lit);
-
-    // Temporal filter. Between two frames of constant curvature the world just
-    // rolls about its centre, so reprojection is one rigid transform, worked
-    // out here in double precision.
-    const tu = taa.uniforms;
-    if (previous) {
-      const roll = previous.rotation.clone().transpose().multiply(rotation);
-      const s = k > 0 ? 1 : -1;
-      if (s > 0) { // the hollow world is the mirror image, up for down
-        const mirror = new THREE.Matrix4().makeScale(1, -1, 1);
-        roll.premultiply(mirror).multiply(mirror);
-      }
-      const c = 1 / k;
-      tu.uPrevRigid.value.makeTranslation(0, c, 0).multiply(roll).multiply(m4.makeTranslation(0, -c, 0));
-      tu.uPrevCamRot.value.copy(previous.camRot);
-      tu.uPrevAlt.value = previous.alt;
-      tu.uPrevK.value = previous.k;
-      tu.uPrevTan.value.copy(previous.tan);
+    if (canAdd) {
+      traffic.uniforms.uGDist.value = dist;
+      traffic.uniforms.uCloudLight.value = skyNow.textures[0];
+      renderer.render(traffic.lights, camera);
     }
-    if (!previous || cut) tu.uReset.value = 1;
+
+    const tu = taa.uniforms;
     const [read, write] = [buffers.history[frameIndex & 1], buffers.history[1 - (frameIndex & 1)]];
     tu.uCurrent.value = buffers.lit.texture;
     tu.uHistory.value = read.texture;
+    tu.uFresh.value = blend ? 0.3 : 0;
     draw(taa, write);
-    const wasReset = tu.uReset.value === 1;
-    tu.uReset.value = 0;
+    adapt ||= past.uReset.value === 1;
+    past.uReset.value = 0;
     previous = {
-      rotation: rotation.clone(), camRot: shared.uCamRot.value.clone(),
+      dir: view.dir.clone(), rotation: rotation.clone(), camRot: shared.uCamRot.value.clone(),
       alt: view.altitude, k, tan: shared.uTan.value.clone(),
     };
 
+    let seen = write.texture;
+    if (blend) {
+      const [i, n] = blend;
+      if (!buffers.sum) buffers.all.push(buffers.sum = target(width, height));
+      add.uniforms.uInput.value = seen;
+      add.uniforms.uWeight.value = 1 / n;
+      renderer.setRenderTarget(buffers.sum);
+      renderer.setClearColor(0x000000, 0);
+      if (i === 0) renderer.clear();
+      draw(add, buffers.sum);
+      if (i < n - 1) return;
+      seen = buffers.sum.texture;
+      dt *= n;
+    }
+
     // Bloom
-    let input = write.texture;
+    let input = seen;
     buffers.downs.forEach((level, i) => {
       down.uniforms.uInput.value = input;
       down.uniforms.uFirst.value = i === 0 ? 1 : 0;
@@ -308,16 +488,19 @@ export function createPipeline(renderer, terrain, maps) {
     const [eRead, eWrite] = [exposures[frameIndex & 1], exposures[1 - (frameIndex & 1)]];
     expose.uniforms.uInput.value = buffers.downs[4].texture;
     expose.uniforms.uPrevious.value = eRead.texture;
-    expose.uniforms.uRate.value = wasReset ? 1 : 1 - Math.exp(-dt * 1.2);
+    expose.uniforms.uRate.value = adapt ? 1 : 1 - Math.exp(-dt * 1.2);
+    adapt = false;
     // Eyes open wide only where it's night. A black sky doesn't count.
-    const { smoothstep, lerp } = THREE.MathUtils;
-    const day = smoothstep(view.sunAltitude, -14, 8);
-    expose.uniforms.uMax.value = lerp(1.7, 0.42, day);
+    const day = lerp(smoothstep(view.sunAltitude, -14, 8), 0.8, smoothstep(view.altitude, 200, 2500));
+    expose.uniforms.uMax.value = lerp(1.7, 0.62, day);
+    expose.uniforms.uTown.value = (1 - smoothstep(view.sunAltitude, -9, -2)) * (1 - smoothstep(view.altitude, 60, 300));
+    expose.uniforms.uHere.value.set(0.5 + Math.atan2(-view.dir.z, view.dir.x) / (2 * Math.PI), 0.5 + Math.asin(view.dir.y) / Math.PI);
     draw(expose, eWrite);
 
     const fu = final.uniforms;
-    fu.uInput.value = write.texture;
+    fu.uInput.value = seen;
     fu.uBloom.value = input;
+    fu.uAround.value = buffers.ups[3].texture;
     fu.uExposure.value = eWrite.texture;
     fu.uFade.value = fade * view.exposureBias;
     fu.uAspect.value = aspect;
@@ -326,5 +509,34 @@ export function createPipeline(renderer, terrain, maps) {
     draw(final, null);
   }
 
-  return { resize, render, shared, get size() { return [width, height]; } };
+  return {
+    resize,
+    render,
+    shared,
+    gpu,
+    lighthouses,
+    /** What to draw: the terrain, and things standing on it */
+    use(ground, others = []) {
+      terrain = ground;
+      parts = [lighthouses, traffic, ...others];
+      terrain.home = land;
+      for (const part of parts) things.add(part.group);
+    },
+    set level(value) {
+      const next = LEVELS[value];
+      clouds.uniforms.uSteps.value = next.cloudSteps;
+      composite.uniforms.uMirror.value = next.mirror;
+      composite.uniforms.uAround.value = next.around;
+      if (next.cloudScale !== cloudScale) {
+        ({ cloudScale } = next);
+        resize(width, height);
+      }
+      if (next.shadowSize === shadowSize) return;
+      ({ shadowSize } = next);
+      shadowTarget.setSize(shadowSize * 2, shadowSize * 2);
+      clearShadows();
+    },
+    get size() { return [width, height]; },
+    get buffers() { return buffers; },
+  };
 }

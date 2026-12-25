@@ -1,0 +1,1027 @@
+import { worldChunk, skyChunk, toneChunk } from './world.js';
+import { viewChunk, cloudDensityChunk } from './passes.js';
+import { wavesChunk } from './sea.js';
+
+/**
+ * Light everything: ground, sea, cities, weather, air, stars.
+ *
+ * With PANORAMA defined it draws a small map of the sky instead (or, in the
+ * hollow world, of the far side), which then lights the ground and is
+ * reflected in the sea.
+ */
+export const compositeFragment = /* glsl */ `
+  ${worldChunk}
+  ${skyChunk}
+  ${viewChunk}
+  ${cloudDensityChunk}
+  ${wavesChunk}
+  ${toneChunk}
+  uniform sampler2D uMercator;
+  uniform sampler2D uMarble;
+  uniform sampler2D uNightMap;
+  uniform float uHasMercator;
+  uniform float uStars;
+  uniform float uAirDensity;
+#ifndef PANORAMA
+  uniform sampler2D uGAlbedo;         // sqrt of colour; a: depth of water, or glow
+  uniform sampler2D uGNormal;         // Earth frame; w: 0..1 water, 2 built, 3 leaves
+  uniform sampler2D uGDist;
+  uniform sampler2D uSea;             // sideways drift, height (m); distance
+  uniform highp sampler2DArray uWaveSlope;
+  uniform sampler2D uSky;
+  uniform sampler2D uCloudLight;
+  uniform sampler2D uCloudDepth;
+  uniform highp sampler2DShadow uShadowMap;   // three cascades, in three quarters of it
+  uniform mat4 uShadowMat[3];
+  uniform float uShadowOn;
+  uniform vec3 uShadowBias;
+  uniform float uSeaOn;
+  uniform int uMirror;                // steps to look for reflections of what's near; 0: none
+  uniform int uAround;                // looks around for what hides the sky; 0: none
+  uniform vec4 uLamp[2];              // lanterns, in the bent world; w: whether lit
+  uniform float uLampGlint[2];        // how squarely a beam points at us
+  uniform vec4 uBeam[7];              // directions; three from the first lamp, four from the second
+  uniform vec4 uShip[5];              // from the camera on the ground's own map, km; heading
+  uniform vec2 uShipSize[5];          // length km, speed km/s
+  uniform vec4 uTrail[3];             // vapour trails: great circles, and how far along the aircraft is
+  uniform vec4 uTrailFrom[3];         // where each began, and how strong it is
+#endif
+  out vec4 outColor;                  // rgb light, a distance for reprojection
+
+  // ---- maps ----
+
+  struct Grads { vec2 uv, dx, dy; };
+
+  Grads mapGrads(vec3 d, vec3 ddx, vec3 ddy) {
+    Grads g;
+    g.uv = equirectUv(d);
+    g.dx = equirectUv(ddx) - g.uv;
+    g.dy = equirectUv(ddy) - g.uv;
+    g.dx.x -= floor(g.dx.x + 0.5);
+    g.dy.x -= floor(g.dy.x + 0.5);
+    return g;
+  }
+
+  float mercY(float sinLat) { return 0.5 + atanh(clamp(sinLat, -0.9975, 0.9975)) / (2.0 * PI); }
+
+  // Towards the poles the photographs are patchwork, then stop. This map has
+  // the ice sheets whole, and the sea ice; add floes and leads to that.
+  vec3 polar(vec3 albedo, inout float water, vec3 d, float px) {
+    float amount = smoothstep(0.85, 0.88, abs(d.y));
+    if (amount <= 0.0) return albedo;
+    float lod = log2(max(px / (9.8 * max(sqrt(1.0 - d.y * d.y), 0.15)), 1.0));
+    vec3 map = textureLod(uMarble, equirectUv(d), min(lod, 4.0)).rgb;
+    float ice = smoothstep(0.16, 0.62, min(map.r, map.b));
+    if (d.y < 0.0) ice = max(ice, 1.0 - smoothstep(0.05, 0.13, map.b - map.r));
+    // Ice sheets only from afar: close up, the photographs are fine
+    float sheet = smoothstep(0.62, 0.80, min(map.r, map.b)) * (1.0 - step(0.985, d.y));
+    amount = max(amount * sheet * smoothstep(0.15, 1.2, px),
+                 smoothstep(0.895, 0.925, abs(d.y)) * max(max(water, step(0.985, d.y)), smoothstep(0.15, 1.2, px)));
+    ice *= step(1e-4, amount);
+    if (ice <= 0.0) return albedo;
+    float sea = max(water, step(0.985, d.y)) * (1.0 - sheet);
+    vec3 q = d * R;
+    vec4 broad = textureLod(uNoise, q / 1900.0, log2(max(px * 128.0 / 1900.0, 1.0)));
+    vec4 fine = textureLod(uNoise, q / 260.0 + broad.a * 0.3, log2(max(px * 128.0 / 260.0, 1.0)));
+    float n = (broad.a - 0.5) * 0.9 + (broad.g - 0.5) * 0.8 + (fine.g - 0.5) * 0.5;
+    ice = smoothstep(0.25, 0.75, ice + n * mix(0.3, 1.0, sea) * (1.0 - abs(2.0 * ice - 1.0)));
+    // Floes: cells with dark water between, more of it towards the edge
+    float gaps = max(1.0 - smoothstep(0.30, 0.46, broad.g), 0.7 * (1.0 - smoothstep(0.26, 0.44, fine.g)));
+    vec3 snow = vec3(0.80, 0.84, 0.88) * mix(1.0, 0.88 + 0.5 * n, 0.4 + 0.6 * sea) * mix(1.0, clamp(map.r / 0.86, 0.6, 1.0), 0.5);
+    snow = mix(snow, vec3(0.10, 0.16, 0.22), sea * gaps * 0.7);
+    ice *= amount;
+    water *= 1.0 - ice;
+    return mix(albedo, snow, ice);
+  }
+
+  vec3 globeAlbedo(vec3 d, vec3 ddx, vec3 ddy) {
+    Grads g = mapGrads(d, ddx, ddy);
+    // Longitude races round near the poles; unclamped, the footprint covers the
+    // whole map and the pole turns the average colour of the Earth
+    vec3 marble = textureGrad(uMarble, g.uv, clamp(g.dx, -0.01, 0.01), clamp(g.dy, -0.01, 0.01)).rgb;
+    if (uHasMercator < 0.5) return marble;
+    float y = mercY(d.y);
+    vec3 sat = calm(textureGrad(uMercator, vec2(g.uv.x, y),
+      vec2(g.dx.x, mercY(ddx.y) - y), vec2(g.dy.x, mercY(ddy.y) - y)).rgb);
+    return mix(sat, marble, smoothstep(0.985, 0.995, abs(d.y)));
+  }
+
+  // Water, going by colour: dark, and bluer than it is red
+  float seaMask(vec3 albedo) {
+    return smoothstep(0.004, 0.03, albedo.b - albedo.r) * (1.0 - smoothstep(0.10, 0.25, albedo.g));
+  }
+
+  // Flat clouds, for everything too far away to march through.
+  // How thick the weather is, 0 to 1: the map, with billows finer than it can
+  // hold carved into the thinner parts
+  float weather(vec3 d, float px, float lod) {
+    float c = textureLod(uCloudMap, cloudUv(d), lod).r;
+    if (c < 0.02) return 0.0;
+    vec3 q = d * R;
+    vec4 mean = textureLod(uNoise, vec3(0.5), 7.0);
+    vec4 big = textureLod(uNoise, q / 96.0, log2(max(px * 1.33, 1.0))) - mean;
+    vec4 small = textureLod(uNoise, q / 23.0 + big.a * 0.3, log2(max(px * 5.6, 1.0))) - mean;
+    float n = big.g * 0.75 + big.b * 0.35 + small.g * 0.40 + small.b * 0.2;
+    float close = 1.0 - smoothstep(0.4, 2.0, px);
+    if (close > 0.0) {
+      vec4 tiny = textureLod(uNoise, q / 5.3 + small.a * 0.5, log2(max(px * 24.0, 1.0))) - mean;
+      n += (big.g * 0.35 + small.g * 0.35 + tiny.g * 0.45 + tiny.b * 0.25) * close;
+    }
+    return clamp(c + n * smoothstep(0.02, 0.22, c) * (1.0 - 0.88 * smoothstep(0.28, 0.62, c)), 0.0, 1.0);
+  }
+
+  vec4 flatClouds(vec3 d, float px, float far) {
+    float lod = log2(max(px / 4.9, 0.001));
+    float c = weather(d, px, lod);
+    if (c <= 0.0) return vec4(0.0);
+    float mu = dot(d, uSun), day = dayAmount(mu), light = max(mu, 0.0);
+    // Clouds have hard edges, once we're near enough to see them
+    float close = 1.0 - smoothstep(0.4, 2.0, px);
+    float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
+    if (day > 0.0) {
+      // Relief: bright towards the sun, and in the shade of whatever rises there
+      vec3 side = uSun - d * mu;
+      float sn = max(length(side), 1e-3), s = max(px * 1.6, 5.0);
+      side /= sn;
+      float slope = (weather(normalize(d + side * s / R), px, lod) - c) * 9.0 / s;
+      float lit = (max(mu, 0.02) - slope * sn) / sqrt(1.0 + slope * slope);
+      float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * s * 4.0 / R)), lod + 1.5).r;
+      float shade = smoothstep(-0.10, 0.25, (beyond - c) * 13.0 / (s * 4.0) - max(mu, 0.0) / sn);
+      light = mix(light, max(lit, 0.0), 0.75) * (1.0 - 0.55 * shade);
+    }
+    cover *= far;
+    vec3 color = SUN / PI * mix(0.16, 0.66, smoothstep(0.10, 0.78, c))
+      * (sunTransmittance(mu, 7.0) * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023));
+    color += vec3(0.7, 0.8, 1.0) * lightning(d) * 2.4 * cover * (1.0 - day);
+    return vec4(color, cover);
+  }
+
+  // How much sun gets through the deck to a point below it
+  float cloudShadow(Place g, float px) {
+    if (g.h > CLOUD_HI) return 1.0;
+    cloudPixel = px;
+    float mu = max(dot(g.dir, uSun), 0.12);
+    float d = 0.0;
+    for (int i = 0; i < 2; i++) {
+      float h = mix(4.6, 6.4, float(i));
+      if (h < g.h) continue;
+      vec3 q = g.dir * R + uSun * ((h - g.h) / mu);
+      d += cloudDensity(normalize(q), h, false, 0.0);
+    }
+    return mix(0.22, 1.0, exp(-d * 1.6));
+  }
+
+  // ---- the sky, as light ----
+
+  // The sky as a disc, straight up in the middle. Finer towards the horizon,
+  // where most reflections go
+  vec2 skyUv(vec3 d) {
+    float r = 1.0 - sqrt(asin(clamp(d.y, 0.0, 1.0)) / (0.5 * PI)), l = length(d.xz);
+    return 0.5 + 0.49 * r * (l > 1e-6 ? d.xz / l : vec2(0.0));
+  }
+  vec3 skyRay(vec2 uv) {
+    vec2 q = (uv - 0.5) / 0.49;
+    float l = length(q), y = 1.0 - min(l, 1.0), el = y * y * 0.5 * PI;
+    return vec3(cos(el) * (l > 1e-6 ? q / l : vec2(1.0, 0.0)), sin(el)).xzy;
+  }
+
+  // The same, for places too far away to share our sky
+  vec3 farSky(float mu) {
+    return SUN / PI * (vec3(0.05, 0.085, 0.14) * dayAmount(mu) + vec3(0.012, 0.020, 0.036));
+  }
+
+  // The colour of open sea: clear indigo in the great gyres, greener towards the
+  // poles and where cold water wells up, and stirred into eddies
+  vec3 openSea(vec3 d, float px) {
+    vec3 q = d * R;
+    vec4 broad = textureLod(uNoise, q / 9000.0, log2(max(px * 128.0 / 9000.0, 1.0)));
+    vec4 eddies = textureLod(uNoise, q / 2300.0 + (broad.rgb - 0.5) * 0.4, log2(max(px * 128.0 / 2300.0, 1.0)));
+    float rich = 0.75 * smoothstep(0.52, 0.92, abs(d.y)) + 0.35 * exp(-d.y * d.y / 0.005)
+               + (broad.g - 0.45) * 1.3 + (eddies.g - 0.45) * 1.1;
+    return mix(vec3(0.0013, 0.0078, 0.0200), vec3(0.0045, 0.0245, 0.0240), clamp(rich + 0.15, 0.0, 1.0));
+  }
+
+#ifndef PANORAMA
+  // Average light from a direction, spread over some angle
+  vec3 skyLight(Place g, vec3 local, float lod, float near) {
+    vec3 far = farSky(dot(g.dir, uSun));
+    if (near <= 0.0) return far;
+    // Tilt the direction back upright: our sky serves for all the ground nearby
+    vec2 az = vec2(g.B.z, -g.B.x);
+    vec3 d = vec3(az * dot(local, g.T) + g.B.xz * dot(local, g.B), dot(local, g.up)).xzy;
+    d.y = max(d.y, 0.0);
+    return mix(far, textureLod(uSky, skyUv(normalize(d + 1e-5)), lod).rgb, near);
+  }
+
+  // ---- shadows ----
+
+  float shadowTap(vec3 c, int i, float spread) {
+    float a = dither() * 6.2832, s = 0.0;
+    vec2 corner = vec2(float(i & 1), float(i >> 1)) * 0.5;
+    vec2 px = spread / vec2(textureSize(uShadowMap, 0));
+    for (int k = 0; k < 4; k++) {
+      float an = a + float(k) * 1.5708, r = 0.5 + 0.5 * float(k);
+      s += texture(uShadowMap, vec3(corner + c.xy * 0.5 + vec2(cos(an), sin(an)) * r * px, c.z));
+    }
+    return s * 0.25;
+  }
+  float castShadow(vec3 p, vec3 n) {
+    if (uShadowOn < 0.5) return 1.0;
+    for (int i = 0; i < 3; i++) {
+      vec3 c = (uShadowMat[i] * vec4(p + n * uShadowBias[i], 1.0)).xyz;
+      vec3 e = abs(c - 0.5);
+      float edge = max(e.x, e.y);
+      if (edge < 0.48 && e.z < 0.5) {
+        float s = shadowTap(c, i, 1.6);
+        return i == 2 ? mix(s, 1.0, smoothstep(0.40, 0.48, edge)) : s;
+      }
+    }
+    return 1.0;
+  }
+
+  // ---- lighthouses ----
+
+  const vec3 LAMP = vec3(1.0, 0.80, 0.52);
+  const float BEAM_WIDTH = 0.0135;      // radians
+  const float LENS = 0.0010;            // km
+
+  // Light falling on a surface
+  vec3 lampLight(vec3 p, vec3 n) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 7; i++) {
+      vec4 b = uBeam[i];
+      if (b.w <= 0.0) continue;
+      vec3 v = p - uLamp[i < 3 ? 0 : 1].xyz;
+      float s = dot(v, b.xyz);
+      if (s <= 0.0) continue;
+      float r = s * BEAM_WIDTH + LENS, m2 = dot(v, v) - s * s;
+      sum += LAMP * b.w * 1.6e-3 / (r * r + 2e-5) * exp(-m2 / (r * r)) * exp(-s / 30.0) * (0.15 + 0.85 * max(-dot(n, b.xyz), 0.0));
+    }
+    for (int i = 0; i < 2; i++) {
+      // Spill, below and around the lantern
+      float dark = i == 0 ? uBeam[0].w : uBeam[3].w;
+      if (dark <= 0.0) continue;
+      vec3 v = p - uLamp[i].xyz;
+      float d2 = dot(v, v);
+      sum += LAMP * dark * 5.5e-5 / (d2 + 6e-5) * max(0.2 - 0.8 * dot(n, v) / sqrt(d2 + 1e-9), 0.0);
+    }
+    return sum;
+  }
+
+  // Light scattered towards us out of the beams, by damp sea air
+  vec3 beamGlow(vec3 ro, vec3 rd, float tEnd, float pixel) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 7; i++) {
+      vec4 b = uBeam[i];
+      if (b.w <= 0.0) continue;
+      vec3 o = ro - uLamp[i < 3 ? 0 : 1].xyz;
+      float c = dot(rd, b.xyz), od = dot(o, rd), ob = dot(o, b.xyz);
+      // The part of our view that lies ahead of the lamp
+      vec2 span = vec2(0.0, tEnd);
+      float edge = -ob / (abs(c) > 1e-4 ? c : 1e-4);
+      if (c > 0.0) span.x = max(span.x, edge); else span.y = min(span.y, edge);
+      if (span.y <= span.x) continue;
+      // Where it passes closest to the beam
+      float sin2 = max(1.0 - c * c, 1e-5), sn = sqrt(sin2);
+      float tc = (c * ob - od) / sin2;
+      float t = clamp(tc, span.x, span.y), s = ob + c * t;
+      // From high up a beam is thinner than a pixel: spread it out
+      float r = length(vec2(s * BEAM_WIDTH + LENS, 0.7 * pixel * t));
+      vec3 gap = o + rd * tc - b.xyz * (ob + c * tc);
+      float q = dot(gap, gap) / (r * r);
+      if (q > 9.0) continue;
+      // How much of the beam's thickness is in front of whatever we see there
+      vec2 cut = clamp((span - tc) * sn / r * 1.2, -8.0, 8.0);
+      float part = 0.5 * (tanh(cut.y) - tanh(cut.x));
+      vec3 at = o + rd * t;
+      // Near its vanishing point a pixel spans a long piece of the beam
+      float spans = log2(max(t * pixel / max(sn, 1e-3) * 366.0, 1.0));
+      float mist = 0.55 + 0.9 * mix(textureLod(uNoise, (at + vec3(uTime * 0.004, 0.0, 0.0)) / 0.35, spans).a, 0.5, smoothstep(0.5, 4.0, spans));
+      float phase = 0.35 + 1.3 * pow(max(c * -1.0, 0.0), 6.0) + 0.4 * c * c;
+      // Only the lowest air is misty. And the higher we are the larger than life:
+      // a slow star, turning on the sea
+      float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 4.5 * smoothstep(1.5, 24.0, t));
+      sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
+    }
+    return sum * 0.00042;
+  }
+
+  // The lantern itself, blazing when a beam comes round
+  vec3 lampGlare(vec3 ro, vec3 rd, float tEnd, float pixel) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 2; i++) {
+      if (uLamp[i].w <= 0.0) continue;
+      vec3 v = uLamp[i].xyz - ro;
+      float d = length(v);
+      if (d > tEnd * 1.0005 + 0.004) continue;
+      float off = length(cross(rd, v / d)) + (dot(rd, v) < 0.0 ? 10.0 : 0.0);
+      if (d > 400.0) {
+        // A lone spark on the far side of the world, a little larger than life
+        float size = max(0.0021, pixel * 1.2) * (0.85 + 0.22 * uLampGlint[i]);
+        sum += LAMP * uLampGlint[i] * (exp(-off * off / (size * size)) * 9.0 + 0.55 * exp(-off / (size * 2.6)));
+        continue;
+      }
+      // From high up it never quite goes out: the star we steer by
+      float star = smoothstep(2.0, 14.0, d), glint = max(uLampGlint[i], 0.30 * star);
+      float size = max(LENS * 0.8 / d, pixel * mix(0.8, 1.7, star));
+      float wide = 0.05 * exp(-off / 0.018) + 0.010 * exp(-off / 0.09);
+      sum += LAMP * glint * (exp(-off * off / (size * size)) * mix(90.0, 14.0, star) + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
+    }
+    return sum;
+  }
+
+  // ---- the sea ----
+
+  struct Waves {
+    vec2 slope;       // seen, in ground axes
+    float rough;      // mean square slope too fine to see
+    float foam;
+  };
+
+  Waves waves(vec2 g, vec2 dA, vec2 dB) {
+    Waves w = Waves(vec2(0.0), 0.0, 0.0);
+    for (int i = 0; i < 3; i++) {
+      float s = WAVE_SCALE[i];
+      vec4 v = textureGrad(uWaveSlope, vec3(uWaveShift[i] + g * s, float(i)), dA * s, dB * s);
+      w.slope += v.xy;
+      w.rough += max(v.z - dot(v.xy, v.xy), 0.0);
+      w.foam = 1.0 - (1.0 - w.foam) * (1.0 - v.w);
+    }
+    return w;
+  }
+
+  // Lace: what foam looks like once it has spread out
+  float lace(vec2 g, float amount, float px) {
+    // Three sizes of it, each turned against the last: one would show its repeats
+    const mat2 TURN = mat2(0.788, 0.616, -0.616, 0.788);
+    vec2 q = g * 1000.0;
+    float m = px * 1000.0 * 128.0, now = uTime * 0.006;
+    vec4 broad = textureLod(uNoise, vec3(q.x, now * 60.0, q.y) / 113.0, log2(max(m / 113.0, 1.0)));
+    vec2 warp = broad.ra - 0.5;
+    q = TURN * q + warp * 9.0;
+    float a = textureLod(uNoise, vec3(q.x / 37.0, now, q.y / 37.0), log2(max(m / 37.0, 1.0))).g;
+    q = TURN * q + warp * 3.0;
+    float b = textureLod(uNoise, vec3(q.x / 13.7, now * 1.7, q.y / 13.7), log2(max(m / 13.7, 1.0))).g;
+    q = TURN * q;
+    float c = textureLod(uNoise, vec3(q.x / 4.9, now * 2.6, q.y / 4.9), log2(max(m / 4.9, 1.0))).b;
+    float t = broad.g * 0.20 + a * 0.32 + b * 0.30 + c * 0.18;
+    float soft = 0.075 + 0.20 * smoothstep(0.1, 2.5, px * 1000.0);
+    return smoothstep(-soft, soft, t - 0.96 + amount * 0.72) * min(amount * 2.0, 1.0);
+  }
+
+  // Churned water behind ships: a white lane, and the two arms of the wake
+  float wakes(vec2 at) {
+    float foam = 0.0;
+    for (int i = 0; i < 5; i++) {
+      vec2 d = at - (uGround.xy + uShip[i].xy);
+      vec2 size = uShipSize[i];
+      float back = -dot(d, uShip[i].zw), side = abs(d.x * uShip[i].w - d.y * uShip[i].z);
+      float len = size.x, behind = back + len * 0.5;
+      if (behind < 0.0 || behind > len * 16.0 || side > 0.4 * behind + len) continue;
+      float breakup = textureLod(uNoise, vec3(at.x, uTime * 0.004, at.y) / 0.09, 0.0).g;
+      float lane = len * 0.07 + behind * 0.018;
+      foam += exp(-side * side / (lane * lane)) * exp(-behind / (len * 6.0)) * smoothstep(0.5, 1.0, behind / len) * 0.95;
+      float arm = (side - 0.30 * behind - len * 0.02) / (len * 0.03 + behind * 0.035);
+      foam += exp(-arm * arm) * exp(-behind / (len * 2.6)) * (0.25 + 0.9 * breakup) * 0.6;
+    }
+    return min(foam, 1.0);
+  }
+
+  vec3 cityLights(Place g, vec3 albedo, float px, float street);
+
+  // What stands by the water shows in it, upside down: follow the reflected ray
+  // through the picture until it passes behind something. a: whether it did
+  vec4 reflection(vec3 p, vec3 r, float t, float pixel) {
+    vec3 ro = vec3(0.0, uAlt, 0.0);
+    float s = max(t * 0.008, 0.003) * (0.6 + 0.8 * dither()), before = t;
+    for (int i = 0; i < 24; i++) {
+      if (i >= uMirror) break;
+      vec3 q = p + r * s;
+      vec3 c = (q - ro) * uCamRot;
+      if (c.z > -1e-5) break;
+      vec2 uv = 0.5 - 0.5 * c.xy / (c.z * uTan);
+      vec2 rim = min(uv, 1.0 - uv);
+      if (min(rim.x, rim.y) < 0.0) break;
+      ivec2 at = ivec2(uv * uResolution);
+      float far = length(q - ro), d = texelFetch(uGDist, at, 0).r;
+      if (d > 0.0 && d < far && d > before - s * 0.1) {
+        vec4 surface = texelFetch(uGNormal, at, 0);
+        if (surface.w < 0.011 || surface.w > 1.5) {
+          vec4 a = texelFetch(uGAlbedo, at, 0);
+          vec3 albedo = a.rgb * a.rgb;
+          Place g = locate(ro + viewRay(uv) * d);
+          float mu = dot(g.dir, uSun);
+          vec3 color = albedo * (SUN * sunTransmittance(mu, g.h) * max(dot(surface.xyz, uSun), 0.0) / PI * 0.8 + skyLight(g, g.up, 5.0, 1.0) * 0.7);
+          if (surface.w > 1.5) color += albedo * a.a * 24.0;
+          else if (mu < 0.10) color += cityLights(g, albedo, max(d * pixel * 2.0, 0.002), a.a) * (1.0 - smoothstep(-0.06, 0.10, mu));
+          return vec4(color, smoothstep(0.0, 0.06, min(rim.x, rim.y)));
+        }
+      }
+      before = far;
+      s *= uMirror > 20 ? 1.38 : uMirror > 10 ? 1.72 : 2.3;
+    }
+    return vec4(0.0);
+  }
+
+  const vec3 OTWAY = vec3(-0.62606, -0.62738, -0.46307), ALBERNAZ = vec3(0.65958, 0.63635, 0.40002);
+  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, Place g, vec3 rd, vec3 p, float t, float pixel) {
+    float mu = dot(g.dir, uSun);
+    float day = dayAmount(mu);
+    vec3 L = toLocal(g, uSun);
+    vec2 az = vec2(g.B.z, -g.B.x);
+    vec2 arc = az * g.a * R;
+    vec2 at = toGround(arc) - drift * 0.001;
+
+    // How much sea this pixel covers: long along the view, narrow across
+    float graze = max(abs(dot(rd, g.up)), 0.004);
+    vec3 fwd = rd - g.up * dot(rd, g.up);
+    vec2 along = az * dot(fwd, g.T) + g.B.xz * dot(fwd, g.B);
+    along = length(along) > 1e-5 ? normalize(along) : vec2(1.0, 0.0);
+    vec2 dA = toGround(along) * t * pixel / graze;
+    vec2 dB = toGround(vec2(-along.y, along.x)) * t * pixel;
+    Waves w = waves(at, dA, dB);
+    float px = t * pixel / sqrt(graze);
+    // Cat's paws: wind is never even, and from high up that's all you see
+    float gust = 0.5;
+    for (int i = 0; i < 3; i++) {
+      float size = i == 0 ? 9.7 : i == 1 ? 83.0 : 1400.0;
+      gust += (textureLod(uNoise, vec3(at.x, uTime * 0.02, at.y) / size, 0.0).a - 0.5) * 0.9 * (1.0 - smoothstep(0.02, 0.09, px / size));
+    }
+    gust = smoothstep(0.1, 0.9, gust);
+    // Rivers and lakes: no swell gets there, only ripples
+    bool inland = depth < 0.0;
+    if (inland) { depth = 3.0; w.slope *= 0.16; w.rough = w.rough * 0.10 - 0.0055; w.foam = 0.0; }
+    float calm = smoothstep(0.0, 2.5, depth);
+    w.slope *= mix(0.35, 1.0, calm);
+    w.rough = (w.rough + 0.0085) * mix(0.55, 1.45, gust);
+    // Where a big city meets the sea there's a harbour, and still water
+    float harbour = smoothstep(0.02, 0.25, pow(textureLod(uNightMap, equirectUv(g.dir), 2.0).r, 2.2)) * (1.0 - smoothstep(30.0, 90.0, t));
+    w.slope *= mix(1.0, 0.42, harbour);
+    w.rough *= mix(1.0, 0.24, harbour);
+    w.foam *= 1.0 - harbour;
+
+    // Local axes: ground x, up, ground z
+    vec2 slope = fromGround(w.slope);
+    vec3 ex = g.T * az.x - g.B * az.y, ez = g.T * az.y + g.B * az.x;
+    vec3 n = normalize(g.up - ex * slope.x - ez * slope.y);
+    vec3 v = -rd;
+    float nv = dot(n, v);
+    if (nv < 0.03) { n = normalize(n + v * (0.03 - nv)); nv = 0.03; }
+
+    vec3 direct = SUN * sunTransmittance(mu, 0.0);
+    if (direct.r > 1e-4) {
+      direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, day));
+      if (t < 400.0) direct *= castShadow(p + g.up * 0.0004, g.up);
+    }
+    float near = 1.0 - smoothstep(60.0, 260.0, t);
+    vec3 dome = skyLight(g, g.up, 5.0, near);
+
+    // Reflection, softened by the waves too small to see
+    float sigma = sqrt(w.rough);
+    float fres = 0.02 + 0.98 * pow(1.0 - nv, 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
+    vec3 r = reflect(rd, n);
+    r += g.up * (sigma * 0.55 + max(0.02 - dot(r, g.up), 0.0));
+    // Tilting a mirror turns what it shows by twice as much; the map of the sky
+    // has 0.7 degrees to a texel
+    vec3 mirrored = skyLight(g, normalize(r), clamp(log2(sigma * 164.0), 0.5, 5.5), near);
+    if (uMirror > 0 && t < 30.0 && fres > 0.03) {
+      // Every ripple tilts the mirror another way: lights are drawn out towards us
+      float a = 6.2832 * dither(), b = fract(texelFetch(uBlue, (ivec2(gl_FragCoord.xy) + ivec2(19, 37)) & 63, 0).r + 0.7548777 * mod(uFrameIndex, 256.0));
+      vec2 tilt = vec2(cos(a), sin(a)) * sigma * 0.7 * sqrt(-log(1.0 - 0.96 * b));
+      vec3 m = reflect(rd, normalize(n + ex * tilt.x + ez * tilt.y));
+      // Those that would look down meet another wave, and bounce up again
+      m -= g.up * 2.0 * min(dot(m, g.up), 0.0);
+      vec4 seen = reflection(p, m, t, pixel);
+      mirrored = mix(mirrored, min(seen.rgb, vec3(12.0)), seen.a * (1.0 - smoothstep(18.0, 30.0, t)));
+    }
+
+    // Glitter: how likely is a wave to be tilted just so
+    vec3 h = normalize(L + v);
+    float hu = max(dot(h, g.up), 1e-3);
+    vec2 need = -vec2(dot(h, ex), dot(h, ez)) / hu - slope;
+    float s2 = w.rough * 0.5 + 0.00025;
+    float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
+    float fh = 0.02 + 0.98 * pow(1.0 - max(dot(L, h), 0.0), 5.0);
+    float hide = 1.0 / ((1.0 + 0.6 * sigma / max(dot(v, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
+    hide *= mix(1.0, 0.6, smoothstep(500.0, 3000.0, t));
+    vec3 glitter = direct * fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0)
+                 * smoothstep(-0.02, 0.04, mu);
+
+    // The water itself. Foam and glare in the photograph aren't its colour
+    // Coral seas are turquoise, and so is the water below both our lighthouses. Harbours
+    // far from the equator aren't, whatever the haze in the photograph makes of them
+    float warm = max(1.0 - smoothstep(0.50, 0.62, abs(g.dir.y)), 1.0 - smoothstep(30.0, 70.0, min(distance(g.dir, OTWAY), distance(g.dir, ALBERNAZ)) * R));
+    float bright = smoothstep(0.055, 0.20, min(photo.r, photo.b));
+    float lagoon = smoothstep(0.12, 0.40, (photo.g - photo.r) / (photo.g + photo.r + 0.01)) * warm;
+    float offing = smoothstep(9.0, 17.5, depth);
+    vec3 tint = mix(photo, mix(vec3(0.014, 0.032, 0.034), vec3(0.010, 0.085, 0.095), warm), bright * (1.0 - lagoon) * (1.0 - offing));
+    tint = mix(min(tint, vec3(0.020, 0.036, 0.036)), tint, warm);
+    // Out at sea, trust the photograph only where it's plainly a lagoon
+    vec3 deep = openSea(g.dir, px);
+    tint = mix(tint, deep, offing * (1.0 - lagoon * smoothstep(0.045, 0.12, photo.g)));
+    // Deeper water swallows red first, then green
+    float deeper = smoothstep(1.0, 7.0, depth);
+    tint.b = max(tint.b, tint.g * mix(0.72, 1.12, deeper));
+    tint.r = min(tint.r, tint.g * mix(0.95, 0.35, deeper));
+    vec3 body = max(tint * 0.85, deep);
+    vec3 color = body / PI * direct * max(mu, 0.0) + body * dome;
+    // Sun through the crests
+    float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
+    color += direct * vec3(0.004, 0.050, 0.042) * thin * calm;
+    color = mix(color, mirrored, fres) + glitter;
+    vec3 lamps = lampLight(p, g.up);
+    color += lamps * (body + 0.06);
+
+    // White water: crests that have broken, and surf wherever the photograph has it
+    float reachIn = inland ? 0.0 : 1.0 - smoothstep(9.0, 16.0, depth);
+    float surf = smoothstep(0.055, 0.42, min(photo.r, photo.b)) * reachIn;
+    if (surf > 0.01 || (depth < 6.0 && !inland)) {
+      float swellIn = depth * 0.62 + 2.0 * textureLod(uNoise, vec3(at.x / 0.23, uTime * 0.01, at.y / 0.23), 0.0).a * 3.0;
+      float roller = pow(0.5 + 0.5 * sin(swellIn + uTime * 0.62), 3.0);
+      float ragged = textureLod(uNoise, vec3(at.x, uTime * 0.0006, at.y) / 0.047, 0.0).g;
+      surf = surf * (0.52 + 0.62 * roller) + (1.0 - smoothstep(0.0, 1.2 + 1.5 * roller, depth + ragged * 1.6 - 0.4)) * (0.30 + 0.35 * ragged)
+        * (1.0 - smoothstep(0.015, 0.07, px));
+    }
+    if (uSeaOn > 0.5) surf += wakes(uGround.xy + at);
+    float amount = clamp(w.foam * 1.1 * calm + surf, 0.0, 1.0);
+    if (amount > 0.01) {
+      float detail = 1.0 - smoothstep(0.0025, 0.012, px);
+      float cover = mix(amount * amount * 0.8, lace(at, amount, px), detail);
+      // Fresh foam is white; as it thins, the water shows through
+      vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g)));
+      vec3 foam = white / PI * direct * max(dot(normalize(n + g.up), L), 0.0) + white * dome;
+      color = mix(color, foam + white / PI * lamps, cover);
+    }
+    return color;
+  }
+
+  // ---- ground ----
+
+  // street: what the ground knows about its street lights, as the terrain shader
+  // packed it; less than 0 for none at all
+  vec3 cityLights(Place g, vec3 albedo, float px, float street) {
+    float lod = log2(max(px / 4.9, 0.001));
+    float l = pow(textureLod(uNightMap, equirectUv(g.dir), lod).r, 2.2);
+    vec3 q = g.dir * R;
+    vec3 real = vec3(0.0);
+    float known = 0.0;
+    if (street != 0.0) known = 1.0 - smoothstep(0.22, 0.9, px);
+    if (street > 0.0 && known > 0.0) {
+      float code = floor(street * 255.0 + 0.5);
+      bool pale = code > 127.5;
+      float light = (code - (pale ? 128.0 : 1.0)) / 126.0;
+      // No two lamps alike, and lonely roads are hardly lit
+      light *= light * (0.25 + 1.6 * textureLod(uNoise, q / 5.9, log2(max(px * 22.0, 1.0))).b);
+      // What a lamp throws on the ground is lit ground; the lamp is itself
+      vec3 lamps = min(light, 0.10) * mix(albedo * 5.0 + 0.10, vec3(1.0), smoothstep(0.004, 0.02, px)) + max(light - 0.10, 0.0);
+      real = (pale ? vec3(1.0, 0.74, 0.43) : vec3(1.0, 0.45, 0.12)) * lamps * 6.0;
+      // Villages don't get to outshine lighthouses, and from high up country roads are dark
+      real *= mix(1.0, mix(0.36, 0.05, smoothstep(0.035, 0.070, px)), (1.0 - smoothstep(0.0, 0.12, l)) * smoothstep(0.0012, 0.005, px));
+    }
+    if (l < 0.006) return real * known;
+    vec3 lamp = mix(vec3(1.0, 0.50, 0.16), vec3(1.0, 0.82, 0.55), smoothstep(0.1, 0.8, l));
+    // Towns are drawn brighter than life from space, to be seen at all
+    float space = smoothstep(-0.5, 0.85, log2(max(px, 0.01)) / 3.0);
+    float glow = max(l - 0.006, 0.0) * mix(0.9, 9.0, space);
+    // The map is a blur up close: gather its light into towns and districts
+    if (px < 6.0) {
+      float n = 0.0, size = 170.0;
+      for (int i = 0; i < 4; i++) {
+        n += (textureLod(uNoise, q / size, log2(max(px * 128.0 / size, 1.0))).g - 0.45) * (1.0 - smoothstep(0.02, 0.12, px / size * 2.0));
+        size *= 0.31;
+      }
+      glow *= mix(clamp(0.9 + 3.4 * n, 0.06, 4.0), 1.0, smoothstep(0.25, 0.9, l) * 0.55);
+    }
+    // Until we know the streets, scatter lamps by brightness, in villages where
+    // there are few of them
+    float close = 1.0 - smoothstep(0.25, 1.2, px);
+    if (close * (1.0 - known) > 0.0) {
+      float village = smoothstep(0.40, 0.66, noise3(q / 2.1) * 0.65 + noise3(q / 0.8) * 0.35) * 1.9;
+      float many = clamp(l * 3.0 + 0.12 * smoothstep(0.006, 0.05, l), 0.0, 0.85) * mix(village, 1.0, smoothstep(0.12, 0.6, l));
+      float pts = 0.0, size = 0.5;
+      for (int i = 0; i < 3; i++) {
+        vec3 c = floor(q / size), f = fract(q / size) - 0.5;
+        float r = hash13(c + float(i) * 19.0);
+        vec3 o = (vec3(hash13(c + 7.0), hash13(c + 13.0), hash13(c + 29.0)) - 0.5) * 0.6;
+        float w = max(0.10, px / size * 0.8);
+        float lit = step(1.0 - many, r);
+        pts += lit * exp(-dot(f - o, f - o) / (w * w)) * min(1.0, 0.02 / (w * w * w) * 0.12 + 0.35);
+        size *= 0.46;
+      }
+      glow = mix(glow, glow * 0.4 + pts * (2.0 + 4.0 * l), close);
+    }
+    // Up close the streets are bright, not the whole town
+    return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * min(glow, 1.0) * mix(albedo * 0.09, vec3(0.02), smoothstep(0.004, 0.05, px)), known);
+  }
+
+  // How much of the sky is left open by what stands around, as far as the picture shows it
+  float openness(vec3 p, vec3 n, float t, float pixel) {
+    float wide = clamp(t * 0.07, 0.0010, 0.036), reach = min(wide / (t * pixel), uResolution.y * 0.12);
+    if (uAround < 1 || reach < 2.0) return 1.0;
+    vec3 ro = vec3(0.0, uAlt, 0.0);
+    float j = dither(), a = 6.2832 * fract(j * 7.13), hidden = 0.0;
+    for (int i = 0; i < 20; i++) {
+      if (i >= uAround) break;
+      a += 2.39996;
+      ivec2 at = ivec2(gl_FragCoord.xy + vec2(cos(a), sin(a)) * reach * (float(i) + j) / float(uAround));
+      if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, ivec2(uResolution)))) continue;
+      float d = texelFetch(uGDist, at, 0).r;
+      if (d <= 0.0) continue;
+      vec3 v = ro + viewRay((vec2(at) + 0.5) / uResolution) * d - p;
+      float l = length(v);
+      hidden += max(dot(v, n) / max(l, 1e-6) - 0.08, 0.0) * max(1.0 - l / wide, 0.0);
+    }
+    return clamp(1.0 - 3.2 * hidden / float(uAround), 0.12, 1.0);
+  }
+
+  vec3 shadeGround(vec3 albedo, vec4 surface, float glow, float street, Place g, vec3 rd, vec3 p, float t, float px) {
+    vec3 nE = normalize(surface.xyz);
+    float mu = dot(g.dir, uSun);
+    float day = dayAmount(mu);
+    vec3 L = toLocal(g, uSun);
+    vec3 n = toLocal(g, nE);
+    float glass = step(3.5, surface.w) - step(4.5, surface.w), leaves = step(2.5, surface.w) - glass;
+
+    vec3 direct = SUN * sunTransmittance(mu, g.h);
+    if (direct.r > 1e-4) {
+      direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, day));
+      if (t < 400.0) direct *= castShadow(p, n);
+    }
+    float lit = max(dot(nE, uSun), 0.0);
+    // Leaves let some light through
+    if (leaves > 0.5) lit = lit * 0.75 + 0.25 * max(0.35 + dot(nE, uSun), 0.0) + 0.35 * pow(max(dot(rd, L), 0.0), 4.0);
+
+    float near = 1.0 - smoothstep(60.0, 260.0, t);
+    float open = 0.5 + 0.5 * dot(nE, g.dir);
+    vec3 sky = skyLight(g, normalize(n + g.up * 0.6), 5.0, near) * open;
+    // Not all of it comes straight from the blue: things around throw some back
+    sky = mix(sky, dot(sky, vec3(0.25, 0.60, 0.15)) * vec3(1.06, 1.0, 0.92), 0.35);
+    vec3 ground = (direct * max(mu, 0.0) / PI + skyLight(g, g.up, 5.0, near)) * 0.11 * (1.0 - open);
+    if (t < 20.0) {
+      float seen = openness(p, n, t, 2.0 * uTan.y / uResolution.y);
+      sky *= seen;
+      ground *= seen;
+    }
+    vec3 color = albedo * (direct * lit / PI + sky * (1.0 + 0.45 * leaves) + ground);
+    if (glass > 0.5) {
+      // A lantern's panes are clear, those of towers are coated
+      float coated = step(surface.w, 3.85);
+      float f = mix(0.05, 0.26, coated) + mix(0.95, 0.74, coated) * pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+      vec3 h = normalize(L - rd), r = reflect(rd, n);
+      vec3 mirrored = skyLight(g, r, 1.0, near);
+      if (coated > 0.5) {
+        // Low down they see each other, and what of that is in the picture we know
+        vec3 town = 0.17 * (direct * max(mu, 0.0) / PI * 0.7 + skyLight(g, g.up, 5.0, near));
+        mirrored = mix(town, mirrored, smoothstep(-0.05, 0.40, dot(r, g.up)));
+        if (uMirror > 0 && t < 5.0) {
+          vec4 seen = reflection(p + n * 0.0004, r, t, 2.0 * uTan.y / uResolution.y);
+          mirrored = mix(mirrored, min(seen.rgb, vec3(12.0)), seen.a);
+        }
+      }
+      color = color * 0.5 + mirrored * f + direct * f * 30.0 * pow(max(dot(n, h), 0.0), 700.0);
+    }
+    color += albedo * glow + albedo / PI * lampLight(p, n);
+    color += cityLights(g, albedo, px, street) * (1.0 - smoothstep(-0.06, 0.10, mu)) * step(surface.w, 1.5);
+    return color;
+  }
+#endif
+
+  // ---- above ----
+
+  vec3 aurora(vec3 rd, float tEnd) {
+    const vec3 POLE = vec3(0.0531, 0.9863, 0.1562);   // geomagnetic north
+    vec3 sum = vec3(0.0);
+    float j = dither();
+    for (int i = 0; i < 6; i++) {
+      float f = (float(i) + j) / 6.0;
+      float h = 95.0 + 190.0 * f * f;
+      vec2 r = shell(rd.y, uAlt, h);
+      for (int s = 0; s < 2; s++) {
+        float t = s == 0 ? r.x : r.y;
+        if (t <= 0.0 || t > tEnd) continue;
+        Place g = locate(vec3(0.0, uAlt, 0.0) + rd * t);
+        if (g.a > PI) continue;
+        float m = clamp(dot(g.dir, POLE), -1.0, 1.0);
+        if (abs(m) < 0.82) continue;
+        float night = 1.0 - smoothstep(-0.22, 0.02, dot(g.dir, uSun));
+        if (night <= 0.0) continue;
+        vec3 q = g.dir * R;
+        float lat = asin(abs(m)) * 57.2958;
+        // An oval of faint light, meandering slowly...
+        float middle = 67.6 + 5.0 * (noise3(q / 1500.0 + uTime * 0.004) - 0.5);
+        float veil = (lat - middle) / 2.4;
+        veil = exp(-veil * veil);
+        if (veil < 0.01) continue;
+        // ...and in it thin curtains, folded, here bright and there gone
+        float fold = 4.4 * (noise3(q / 520.0 + uTime * 0.012) - 0.5) + 1.7 * (noise3(q / 130.0 - uTime * 0.03) - 0.5);
+        float thin = 0.16 + t * 4.0e-5;
+        float c1 = (lat - middle - 0.7 + fold) / thin, c2 = (lat - middle + 1.5 + fold * 0.7) / (thin * 1.5);
+        float c = (exp(-c1 * c1) + 0.55 * exp(-c2 * c2)) * 0.30 / thin;
+        c *= 0.10 + 1.5 * smoothstep(0.42, 0.72, noise3(q / 760.0 - uTime * 0.01));
+        float rays = 0.25 + 1.5 * pow(noise3(q / 24.0 + vec3(uTime * 0.15, 0.0, 0.0)), 2.0)
+                   * (0.4 + 1.2 * noise3(q / 7.0 - uTime * 0.2));
+        rays = mix(rays, 0.62, smoothstep(1500.0, 6000.0, t));
+        vec3 tint = mix(vec3(0.10, 1.0, 0.42), vec3(0.62, 0.12, 0.75), smoothstep(0.15, 0.95, f));
+        sum += tint * veil * (0.10 + c * rays) * night * exp(-2.2 * f) / max(abs(dot(rd, g.up)), 0.18);
+      }
+    }
+    return sum * 0.15;
+  }
+
+  vec3 stars(vec3 rdE) {
+    vec3 col = vec3(0.0);
+    for (int i = 0; i < 2; i++) {
+      float k = i == 0 ? 130.0 : 260.0;
+      vec3 q = rdE * k, c = floor(q);
+      float r = hash13(c + 3.0);
+      if (r > 0.982) {
+        vec3 o = c + 0.3 + 0.4 * vec3(hash13(c + 1.0), hash13(c + 2.0), hash13(c + 5.0));
+        float d = length(cross(normalize(o), rdE)) * k;
+        float b = pow((r - 0.982) / 0.018, 8.0) * 2.2 + 0.10;
+        col += mix(vec3(1.0, 0.75, 0.55), vec3(0.65, 0.8, 1.0), hash13(c + 9.0)) * b * exp(-d * d * 110.0);
+      }
+    }
+    float off = dot(rdE, normalize(vec3(0.4, 0.48, -0.78))) * 3.6;
+    float band = exp(-off * off);
+    float dust = noise3(rdE * 5.0) * 0.6 + noise3(rdE * 13.0) * 0.4;
+    return (col + vec3(0.010, 0.011, 0.015) * band * dust * dust * 2.0) * uStars;
+  }
+
+#ifndef PANORAMA
+  // Vapour trails, spreading and fading with age
+  vec4 trails(vec3 rd, float tEnd, float pixel) {
+    vec2 r = shell(rd.y, uAlt, 10.6);
+    float t = r.x > 0.0 ? r.x : r.y;
+    if (t <= 0.0 || t > min(tEnd, 420.0)) return vec4(0.0);
+    Place g = locate(vec3(0.0, uAlt, 0.0) + rd * t);
+    float a = 0.0;
+    for (int i = 0; i < 3; i++) {
+      float off = asin(clamp(dot(g.dir, uTrail[i].xyz), -1.0, 1.0)) * R;
+      if (abs(off) > 4.0) continue;
+      vec3 from = uTrailFrom[i].xyz;
+      float along = atan(dot(g.dir, cross(uTrail[i].xyz, from)), dot(g.dir, from)) * R;
+      float behind = uTrail[i].w - along;
+      if (behind < 0.03) continue;
+      float age = behind / 0.24;
+      vec4 n = textureLod(uNoise, vec3(along / 7.0, float(i) * 0.37, uTime * 0.0004), 0.0);
+      float wander = (n.a - 0.5) * 0.9 * smoothstep(20.0, 500.0, age);
+      float wide = 0.016 + 0.36 * (1.0 - exp(-age / 420.0)) * (0.5 + 1.1 * n.g);
+      float px = t * pixel / max(abs(dot(rd, g.up)), 0.1);
+      float blur = sqrt(wide * wide + px * px);
+      float q = (off + wander) / blur;
+      a += uTrailFrom[i].w * exp(-q * q) * (wide / blur) * exp(-age / 700.0) * smoothstep(0.03, 0.30, behind) * smoothstep(0.0, 12.0, along)
+         * mix(1.0, smoothstep(0.30, 0.62, n.r + 0.12), smoothstep(100.0, 700.0, age));
+    }
+    if (a < 0.002) return vec4(0.0);
+    float mu = dot(g.dir, uSun);
+    return vec4(SUN / PI * 0.62 * (sunTransmittance(mu, 10.6) + vec3(0.05, 0.075, 0.11) * dayAmount(mu)), min(a * 0.85, 0.85));
+  }
+#endif
+
+  vec3 sunDisc(vec3 rd, vec3 L) {
+    float c = dot(rd, L);
+    float d = acos(clamp(c, -1.0, 1.0));
+    float disc = smoothstep(0.0085, 0.0070, d);
+    return vec3(1.0, 0.93, 0.82) * (disc * 1600.0 + 5.0 * exp(-d * 60.0) + 0.5 * exp(-d * 11.0));
+  }
+
+  // Air over [t0, t1]. mark is the distance of the volumetric cloud, whose
+  // light goes in between.
+  void march(vec3 rd, float t0, float t1, float warp, bool shafts,
+             float mark, vec4 cloud, inout vec3 color) {
+    float len = t1 - t0;
+    vec3 light = vec3(0.0), trans = vec3(1.0);
+    vec3 cLight = vec3(0.0), cTrans = vec3(1.0);
+    bool marked = mark <= t0;
+    if (len > 0.0) {
+      const int STEPS = 9;
+      vec3 ro = vec3(0.0, uAlt, 0.0);
+      float j = 0.25 + 0.5 * dither();
+      Place g0 = locate(ro + rd * (warp < 0.0 ? t1 : t0));
+      float c = dot(rd, toLocal(g0, uSun));
+      float phaseR = 0.0596831 * (1.0 + c * c);
+      float gm = 0.76;
+      float phaseM = 0.1193662 * (1.0 - gm * gm) * (1.0 + c * c)
+                   / ((2.0 + gm * gm) * pow(1.0 + gm * gm - 2.0 * gm * c, 1.5));
+      float prev = 0.0;
+      for (int i = 1; i <= STEPS; i++) {
+        float u = float(i) / float(STEPS);
+        float w = warp > 0.0 ? u * u : (warp < 0.0 ? 1.0 - (1.0 - u) * (1.0 - u) : u);
+        float ds = (w - prev) * len;
+        float t = t0 + mix(prev, w, j) * len;
+        prev = w;
+        if (!marked && t > mark) { cLight = light; cTrans = trans; marked = true; }
+        Place g = locate(ro + rd * t);
+        if (g.a > PI) continue;
+        float h = max(g.h, 0.0);
+        vec3 sR = uAirDensity * BETA_R * exp(-h / H_R);
+        float sM = uAirDensity * BETA_M * exp(-h / H_M);
+        vec3 ext = sR + sM * 1.1;
+        float mu = dot(g.dir, uSun);
+        vec3 sun = sunTransmittance(mu, h);
+        float sh = shafts && t < 260.0 && h < CLOUD_LO + 1.0 && sun.r > 1e-4 ? cloudShadow(g, 0.5) : 1.0;
+        vec3 source = SUN * (sun * sh * (sR * phaseR + sM * phaseM)
+          + (sR + sM) * (0.035 * mix(sun, vec3(dayAmount(mu)), 0.4) * (0.5 + 0.5 * sh)
+                         + vec3(0.0035, 0.0050, 0.0080)));
+        vec3 a = exp(-ext * ds);
+        light += trans * source * (1.0 - a) / ext;
+        trans *= a;
+      }
+    }
+    if (!marked) { cLight = light; cTrans = trans; }
+    // behind the cloud, the cloud, in front of it
+    color = cLight + cTrans * cloud.rgb + cloud.a * (light - cLight + trans * color);
+  }
+
+  vec3 globe(vec3 rd, Place g, vec3 p, float t, float pixel) {
+    vec3 ro = vec3(0.0, uAlt, 0.0);
+#ifdef PANORAMA
+    vec3 albedo = textureLod(uMarble, equirectUv(g.dir), 3.0).rgb;
+    float mu = dot(g.dir, uSun);
+    return albedo * (SUN / PI * sunTransmittance(mu, 0.0) * max(mu, 0.0) + farSky(mu));
+#else
+    vec3 rx = viewRay(vUv + vec2(1.0 / uResolution.x, 0.0));
+    vec3 ry = viewRay(vUv + vec2(0.0, 1.0 / uResolution.y));
+    float tx = firstHit(shell(rx.y, uAlt, 0.0)), ty = firstHit(shell(ry.y, uAlt, 0.0));
+    vec3 dx = tx < FAR ? locate(ro + rx * tx).dir : g.dir;
+    vec3 dy = ty < FAR ? locate(ro + ry * ty).dir : g.dir;
+    vec3 albedo = globeAlbedo(g.dir, dx, dy);
+    float water = seaMask(albedo);
+    float px = t * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
+    albedo = polar(albedo, water, g.dir, px);
+    vec3 color = vec3(0.0);
+    if (water < 0.99) color = shadeGround(albedo, vec4(g.dir, 0.0), 0.0, 0.0, g, rd, p, t, px);
+    if (water > 0.01) color = mix(color, shadeSea(albedo, 18.0, vec2(0.0), 0.0, g, rd, p, t, pixel), water);
+    return color;
+#endif
+  }
+
+  void main() {
+#ifdef PANORAMA
+    vec3 rd = skyRay(vUv);
+    float pixel = 0.02;
+    float tEnd = 0.0;
+#else
+    vec3 rd = viewRay(vUv);
+    ivec2 ip = ivec2(gl_FragCoord.xy);
+    float pixel = 2.0 * uTan.y / uResolution.y;
+    float tEnd = texelFetch(uGDist, ip, 0).r;
+#endif
+    vec3 ro = vec3(0.0, uAlt, 0.0);
+    vec3 Lcam = transpose(uFrame) * uSun;
+    vec3 color = vec3(0.0);
+    bool hit = false;
+
+#ifndef PANORAMA
+    vec4 a = texelFetch(uGAlbedo, ip, 0);
+    vec4 n = texelFetch(uGNormal, ip, 0);
+    vec4 sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0) : vec4(0.0);
+    vec3 albedo = a.rgb * a.rgb;
+    bool ground = tEnd > 0.0;
+    bool wet = ground && n.w <= 1.0 && n.w > 0.01;
+    // Is there sea in front of whatever solid thing is there?
+    if (sea.w > 0.0 && (!ground || sea.w < tEnd)) {
+      Place g = locate(ro + rd * sea.w);
+      float depth = !ground ? 18.0 : wet ? a.a * 18.0 : 0.0;
+      vec3 water = shadeSea(wet || !ground ? (ground ? albedo : vec3(0.0)) : vec3(0.02, 0.10, 0.10), depth, sea.xy, sea.z,
+                            g, rd, ro + rd * sea.w, sea.w, pixel);
+      if (ground && !wet) {
+        // Wading: the shore shows through the first metre or so
+        Place s = locate(ro + rd * tEnd);
+        float px = tEnd * pixel / sqrt(max(abs(dot(rd, s.up)), 0.03));
+        vec3 bed = shadeGround(albedo * 0.5, n, 0.0, 0.0, s, rd, ro + rd * tEnd, tEnd, px);
+        water = mix(bed, water, 1.0 - exp(-(tEnd - sea.w) * 1000.0 * 0.9 - 0.12));
+      }
+      color = water;
+      tEnd = sea.w;
+      hit = true;
+    } else if (ground) {
+      vec3 p = ro + rd * tEnd;
+      Place g = locate(p);
+      float px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
+      float depth = abs(a.a * 255.0 - 254.0) < 0.5 ? -1.0 : a.a * 18.0, glow = 0.0, water = n.w;
+      if (n.w > 1.5) { glow = a.a * 24.0; water = 0.0; }
+      // Ease into the globe's imagery so the edge of the terrain doesn't show
+      float edge = smoothstep(1300.0, 2200.0, tEnd);
+      if (edge > 0.0) {
+        float lod = log2(max(px / 9.8, 1.0));
+        vec2 uv = equirectUv(g.dir);
+        vec3 far = uHasMercator > 0.5 && abs(g.dir.y) < 0.99
+          ? calm(textureLod(uMercator, vec2(uv.x, mercY(g.dir.y)), lod).rgb) : textureLod(uMarble, uv, lod).rgb;
+        albedo = mix(albedo, far, edge);
+        water = mix(water, seaMask(far), edge);
+        depth = mix(depth, 18.0, edge);
+      }
+      if (n.w < 1.5) albedo = polar(albedo, water, g.dir, px);
+      if (water < 0.99) color = shadeGround(albedo, n, glow, n.w < 0.011 ? a.a : -1.0, g, rd, p, tEnd, px);
+      if (water > 0.01) color = mix(color, shadeSea(albedo, depth, vec2(0.0), 0.0, g, rd, p, tEnd, pixel), water);
+      hit = true;
+    }
+#endif
+    if (!hit) {
+      tEnd = firstHit(shell(rd.y, uAlt, 0.0));
+      if (tEnd < FAR) {
+        vec3 p = ro + rd * tEnd;
+        Place g = locate(p);
+        hit = g.a <= PI * 1.00001;
+        if (hit) color = globe(rd, g, p, tEnd, pixel);
+      }
+      if (!hit) tEnd = FAR;
+    }
+
+#ifndef PANORAMA
+    if (!hit) color = stars(uFrame * rd) + sunDisc(rd, Lcam);
+#endif
+
+    // Where the ray is in air: k > 0 leaves a void between the roots, k < 0
+    // leaves air between them
+    vec2 air = shell(rd.y, uAlt, AIR_TOP);
+    // In the hollow world a ray that gets far leaves the air near us and comes
+    // down into it at the far side; or stays inside it, highest half way
+    float top = uK > 0.0 ? rd.y * (1.0 / uK - uAlt) : 0.0;
+    bool crossesVoid = uK > 0.0 && air.y > 0.0 && air.y < tEnd;
+    if (uK > 0.0 && air.y <= 0.0 && top > 0.0 && top < tEnd) { crossesVoid = true; air = vec2(top); }
+    vec2 deck = shell(rd.y, uAlt, CLOUD_MID);
+
+    float cd[2] = float[2](deck.y, deck.x);
+    vec4 flatCloud[2];
+    for (int i = 0; i < 2; i++) {
+      flatCloud[i] = vec4(0.0);
+      float t = cd[i];
+      if (t <= 0.0 || t >= tEnd) continue;
+#ifdef PANORAMA
+      // Just under the deck a single cloud would fill the sky, and every reflection
+      float far = t > 2000.0 ? 1.0 : smoothstep(0.2, 4.0, CLOUD_MID - uAlt);
+#else
+      float far = smoothstep(200.0, 320.0, t);
+#endif
+      if (far <= 0.0) continue;
+      Place g = locate(ro + rd * t);
+      if (g.a > PI) continue;
+      float px = t * pixel / sqrt(max(abs(dot(rd, g.up)), 0.04));
+      flatCloud[i] = flatClouds(g.dir, px, far);
+    }
+
+    const vec4 CLEAR = vec4(0.0, 0.0, 0.0, 1.0);
+#ifdef PANORAMA
+    vec4 cloud = CLEAR;
+    float cloudDist = FAR;
+    vec3 lights = vec3(0.0);
+#else
+    // Dithered, and maybe at half resolution: smooth it over a small tent
+    vec2 cpx = 1.0 / vec2(textureSize(uCloudLight, 0));
+    vec4 cloud = texture(uCloudLight, vUv) * 0.25;
+    for (int i = 0; i < 4; i++) {
+      vec2 o = vec2(i < 2 ? -1.0 : 1.0, (i & 1) == 0 ? -1.0 : 1.0);
+      cloud += texture(uCloudLight, vUv + o * cpx * 0.75) * 0.125;
+      cloud += texture(uCloudLight, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) * cpx * 1.2) * 0.0625;
+    }
+    float cloudDist = texture(uCloudDepth, vUv).r;
+    vec3 lights = aurora(rd, tEnd);
+#endif
+
+#ifndef PANORAMA
+    vec4 trail = uAlt < 10.0 ? trails(rd, tEnd, pixel) : vec4(0.0);
+#else
+    vec4 trail = vec4(0.0);
+#endif
+    color = mix(color, flatCloud[0].rgb, flatCloud[0].a);
+    if (crossesVoid) {
+      Place gFar = locate(ro + rd * air.y);
+      if (gFar.a < PI) march(rd, air.y, tEnd, -1.0, false, FAR, CLEAR, color);
+#ifndef PANORAMA
+      // The sun hangs in the hollow, in front of the far side
+      if (hit) color += sunDisc(rd, Lcam) * smoothstep(500.0, 2200.0, tEnd) * dayAmount(Lcam.y);
+#endif
+      color += lights;
+      color = mix(color, trail.rgb, trail.a);
+      color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
+      march(rd, 0.0, max(air.x, 0.0), 1.0, true, cloudDist, cloud, color);
+    } else {
+      color += lights;
+      color = mix(color, trail.rgb, trail.a);
+      color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
+      float t0 = 0.0, t1 = tEnd;
+      if (uK < 0.0) {
+        t0 = max(air.x, 0.0);
+        t1 = min(tEnd, max(air.y, 0.0));
+      } else if (!hit && air.x > 0.0) {
+        t1 = air.x;
+      }
+      float warp = uAlt < AIR_TOP && !hit ? 1.0 : 0.0;
+      march(rd, t0, t1, warp, true, cloudDist, cloud, color);
+    }
+
+#ifndef PANORAMA
+    color += beamGlow(ro, rd, tEnd, pixel) + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
+#endif
+    float back = cloud.a < 0.5 ? cloudDist : tEnd;
+    back = min(back, FAR);
+#ifndef PANORAMA
+    // Birds are gone before the temporal filter could learn their shape: a
+    // negative distance tells it not to try
+    if (n.w > 4.5 && tEnd > 0.0 && !(sea.w > 0.0 && sea.w <= tEnd)) back = -back;
+#endif
+    outColor = vec4(min(max(color, 0.0), 6.0e3), back);
+  }
+`;

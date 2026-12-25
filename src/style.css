@@ -1,4 +1,5 @@
-:root { --ink: #f4efe6; --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif; }
+@font-face { font-family: 'Inverted Serif'; src: url('/fonts/serif.woff2') format('woff2'); font-display: block; }
+:root { --ink: #f4efe6; --serif: 'Inverted Serif', Palatino, Georgia, serif; }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; background: #000; color: var(--ink); font: 13px/1.5 system-ui, sans-serif; }
 #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
@@ -21,8 +22,11 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 
 #caption { position: fixed; left: 8vw; right: 8vw; bottom: 11vh; text-align: center; font: 400 clamp(20px, 2.5vw, 36px)/1.3 var(--serif); text-shadow: 0 0 28px #000c, 0 0 10px #000a, 0 1px 3px #000c; opacity: 0; transition: opacity 0.9s; pointer-events: none; text-wrap: balance; }
 #caption.on { opacity: 1; }
-#place { position: fixed; left: 32px; top: 26px; font: 400 clamp(17px, 1.7vw, 24px) var(--serif); text-shadow: 0 0 16px #000a; opacity: 0; transition: opacity 0.9s; pointer-events: none; }
-#place.on { opacity: 0.92; }
+#end { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; text-align: center; opacity: 0; visibility: hidden; transition: opacity 1.4s, visibility 1.4s; pointer-events: none; }
+#end.on { opacity: 1; visibility: visible; }
+#end h2 { font: 400 clamp(32px, 5.4vw, 78px)/1 var(--serif); }
+#end p { font: 400 clamp(15px, 1.35vw, 19px)/1.6 var(--serif); opacity: 0.85; }
+#end small { font-size: 12px; opacity: 0.5; margin-top: 18px; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 0.6s, visibility 0.6s; text-shadow: 0 0 6px #000c; }
 .explore #hud { opacity: 1; visibility: visible; }
@@ -45,6 +49,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 #credits { position: fixed; right: 22px; bottom: 28px; max-width: 200px; text-align: right; font-size: 11px; opacity: 0.55; }
 #credits a { color: inherit; text-decoration: none; white-space: nowrap; margin-left: 5px; }
 .film #credits { opacity: 0.25; }
+.film.idle { cursor: none; }
+.film.idle #view { cursor: none !important; }
 @media (max-width: 900px) {
   #keys { display: none; }
   #places { top: 90px; left: 20px; right: auto; align-items: flex-start; }
