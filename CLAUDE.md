@@ -96,7 +96,11 @@ Notes
 
 ## Terrain (lib/terrain.js, lib/tile-worker.js)
 - Mapbox quadtree z3-z18 (z20 on the capes), streamed around the camera and the film's path ahead
-- A tile is replaced only when all 4 children are ready, and children melt out of their parent
+- A tile is replaced only when all 4 children are ready, and children melt out of their parent. So do their
+  shadows (`uFade` in both materials), or ground that is going to be higher shades itself
+- The film loads for views 1, 2.5 and 5 s ahead (`look()` in main.js). Below level 2 the later ones only
+  load (`wanted`) and nothing's drawn finer for them (`visible`): that took a third of the draw calls
+- A download that fails is tried again, and until then the ground isn't "settled" (`waiting`)
 - Photographs go to the graphics card as plain pixels, two tiles a frame, and `sentOff()` lets go of
   them and of the meshes once they're there. What stays would have to be cleared away in mid-film
 - Heights are unpacked from the PNG files (`lib/heights.js`), never read off a canvas: Brave, and Firefox

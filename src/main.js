@@ -400,7 +400,8 @@ async function init() {
     const eyes = [];
     let velocity = { ahead: 0, across: 0, rise: 0 };
     const aspect = canvas.width / canvas.height;
-    const look = (t) => { sampleFilm(t, scout); eyes.push(scout.eye(aspect)); };
+    // What's in view later is only fetched for now. At level 2 it's drawn as well, and far ground is a little finer
+    const look = (t, later = true) => { sampleFilm(t, scout); eyes.push({ ...scout.eye(aspect), later: later && level < 2 }); };
 
     if (mode === 'film') {
       if (!paused) {
@@ -418,7 +419,7 @@ async function init() {
         say(now.caption, now.aside);
         $('end').classList.toggle('on', now.ended);
         birds.startle(now.alarm, now.unease);
-        if (!offline) for (const ahead of [1, 2.5, 5]) look(filmTime + ahead);
+        if (!offline) for (const ahead of [1, 2.5, 5]) look(filmTime + ahead, ahead > 1);
       }
     } else if (mode === 'intro') {
       // Drifting past the Earth behind the title, while the way down loads
@@ -476,6 +477,9 @@ async function init() {
     }
     // Never let the film's path clip a hill that has just streamed in
     if (view.altitude < height + 0.0025) view.altitude = height + 0.0025;
+    // Below level 2 the film's ground is no finer than its pixels: tiles are what keeps the processor busy.
+    // Wandering, we come close to steep mountains, and it would show
+    terrain.detail = DETAIL[level].detail * (mode === 'film' && level < 2 ? quality : 1);
     terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
     city.update([view.eye(aspect), ...eyes], dt);
     // Nobody sees these, so leave the graphics card to the loading and draw only a few
@@ -522,7 +526,6 @@ async function init() {
   function setLevel(value) {
     level = value;
     pipeline.level = plants.level = city.level = level;
-    terrain.detail = DETAIL[level].detail;
     terrain.slack = DETAIL[level].slack;
     terrain.cache = DETAIL[level].cache;
   }
