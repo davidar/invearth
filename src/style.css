@@ -26,7 +26,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 #name { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; font-size: clamp(34px, 4.6vw, 72px); line-height: 1.1; text-shadow: 0 0 40px #000a, 0 0 10px #0006; opacity: 0; transition: opacity 0.7s; pointer-events: none; }
 @keyframes breathe { to { opacity: 0.55; } }
 .dark #name.on { animation: breathe 2s ease-in-out 1.5s infinite alternate; }
-#pause { position: fixed; left: 0; right: 0; bottom: 4vh; text-align: center; text-shadow: 0 0 10px #000c, 0 0 3px #000a; opacity: 0; transition: opacity 0.5s; pointer-events: none; }
+#pause { position: fixed; left: 5vw; right: 5vw; bottom: 4vh; text-align: center; text-wrap: balance; text-shadow: 0 0 10px #000c, 0 0 3px #000a; opacity: 0; transition: opacity 0.5s; pointer-events: none; }
 .film.paused:not(.idle):not(.dark) #pause { opacity: 0.85; }
 #end { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; text-align: center; opacity: 0; visibility: hidden; transition: opacity 1.4s, visibility 1.4s; pointer-events: none; }
 #end.on { opacity: 1; visibility: visible; }
@@ -73,6 +73,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .film #end.on ~ #credits { opacity: 0; }
 .film.idle { cursor: none; }
 .film.idle #view { cursor: none !important; }
+@media (max-width: 1200px) { #keys { bottom: 110px; } } /* or they'd run into the buttons */
 @media (max-width: 900px) {
   #keys { display: none; }
   #credits { left: 0; right: 0; bottom: 4px; max-width: none; text-align: center; }
@@ -90,12 +91,13 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 @media (pointer: coarse) {
   :root { --left: env(safe-area-inset-left, 0px); --right: env(safe-area-inset-right, 0px); --low: env(safe-area-inset-bottom, 0px); }
   .explore.idle #hud * { pointer-events: none; }
+  #begin button { padding-inline: 24px; }
   #keys, #places kbd, [data-key=KeyH], [data-key=KeyV] { display: none; }
   .upright { display: none; }
-  #fingers { display: block; opacity: 0.8; }
+  #fingers { display: block; opacity: 0.8; text-align: center; text-wrap: balance; }
   #where { left: calc(20px + var(--left)); top: 16px; }
   #where h2 { font-size: 25px; }
-  #places { top: 12px; right: calc(12px + var(--right)); bottom: calc(24px + var(--low)); overflow-y: auto; pointer-events: none; mask-image: linear-gradient(#000 calc(100% - 30px), #0000); }
+  #places { top: 12px; right: calc(12px + var(--right)); bottom: calc(24px + var(--low)); padding-bottom: 24px; overflow-y: auto; scrollbar-width: none; pointer-events: none; mask-image: linear-gradient(#000 calc(100% - 30px), #0000); }
   #places button { padding: 8px; pointer-events: auto; }
   #tools { bottom: calc(24px + var(--low)); gap: 8px; }
   #bend input { width: min(300px, 34vw); height: 32px; }
@@ -107,7 +109,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 /* Held upright, everything is stacked, and the pad is for the right thumb */
 @media (pointer: coarse) and (orientation: portrait) {
   .upright { display: inline; }
-  #places { top: 176px; left: calc(12px + var(--left)); right: auto; bottom: calc(330px + var(--low)); align-items: flex-start; }
+  #places { top: 158px; left: calc(12px + var(--left)); right: auto; bottom: calc(322px + var(--low)); align-items: flex-start; }
   #tools { width: calc(100vw - 32px); }
   #buttons { flex-wrap: wrap; justify-content: center; }
   #pad { left: auto; right: calc(26px + var(--right)); bottom: calc(200px + var(--low)); }

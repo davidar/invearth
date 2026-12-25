@@ -41,7 +41,7 @@ export function lift(height, exaggerated) {
  * children melt out of their parent with distance, so detail sharpens in place
  * and there are never holes, overlaps or pops.
  */
-export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 600, sharp = true, ground }) {
+export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0, cache = 600, sharp = true, ground }) {
   const group = new THREE.Group();
   group.name = 'terrain';
   group.matrixAutoUpdate = false;
@@ -116,6 +116,14 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
     sphere.radius = tile.size * 0.8 + 1;
     return eye.frustum.intersectsSphere(sphere) ? d : d * 2;
   }
+  /** The coarsest mesh of a tile that's less than so many km off: 0 to 3 */
+  function weaveFor(tile, off) {
+    let k = 0;
+    while (k < 3 && tile.rough[k] * shared.uExag.value < off) k++;
+    return k;
+  }
+  const coarsen = (tile, k) => tile.mesh.geometry.setDrawRange(weaves[k].start, weaves[k].count);
+
   const splitsAt = (tile) => tile.size * split * (tile.site ? SITE_SPLIT / SPLIT : 1);
   const distanceTo = (tile, eyes) => eyes.reduce((best, eye) => Math.min(best, reach(tile, eye)), Infinity);
 
@@ -307,6 +315,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
     get drawn() { return drawn; },
     get isSettled() { return !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && clock > lampsCame + 0.8; },
     get stats() { return { tiles: tiles.size, drawn: drawn.length, loading: jobs.size, queued: queue.length }; },
+    set slack(value) { slack = value; },
     set detail(value) { goal = SPLIT * value; if (!drawn.length) split = goal; },
     set cache(value) { cache = value; },
     /** Ask the map where rivers and lakes are: worth it to wander, needless for the film */
@@ -327,7 +336,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
           continue;
         }
         Object.assign(tile, {
-          wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, plots: result.plots, state: 'ready',
+          wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, rough: result.rough, plots: result.plots, state: 'ready',
         });
         tile.photo = result.satellite ? photoTexture(result.satellite, anisotropy) : null;
         tile.mesh = buildMesh(tile, result, shared);
@@ -384,19 +393,22 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
         const { mesh } = tile;
         mesh.matrixWorld.copy(matrix).multiply(offset.makeTranslation(tile.center));
         const c = local.setFromMatrixPosition(mesh.matrixWorld);
+        const arc = R * Math.atan2(Math.hypot(c.x, c.z), R + c.y);
         bend(c, k, sphere.center);
-        sphere.radius = (tile.size * 0.8 + lift(tile.peak, shared.uExag.value)) * (whole ? 1 : 2.4);
+        // Bent any other way than the Earth is, the ground gets wider with distance
+        const end = Math.min(arc + tile.size * 0.7, R * 3);
+        const wider = whole ? 1 : Math.min(2.4, Math.max(1, Math.sin(end * k) / k / (R * Math.sin(end / R))));
+        sphere.radius = (tile.size * 0.8 + lift(tile.peak, shared.uExag.value)) * wider;
         tile.bent = sphere.center.clone();
         tile.radius = sphere.radius;
-        return c;
+        return arc;
       };
       for (const tile of drawn) {
         const { mesh } = tile;
-        const c = place(tile);
+        const arc = place(tile);
         // Nearest first, so that hidden ground is never shaded
         tile.near = sphere.center.distanceTo(eye) - sphere.radius;
         mesh.renderOrder = tile.near;
-        const arc = R * Math.atan2(Math.hypot(c.x, c.z), R + c.y);
         tile.inView = arc + tile.size * 0.5 < limit && frustum.intersectsSphere(sphere);
         mesh.visible = tile.inView;
         const u = mesh.material.uniforms;
@@ -409,6 +421,10 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
           u.uParentSlope.value = parent.mesh.material.uniforms.uSlope.value;
           u.uMorph.value = splitsAt(parent);
         }
+        // Seen from here, how far off may it be? Never by much, or it would reach up to the clouds
+        const away = Math.max(0, tile.distance - lift(tile.peak, shared.uExag.value));
+        tile.weave = weaveFor(tile, Math.min(away * ground.uPixel.value * slack, 0.1));
+        coarsen(tile, tile.weave);
         u.uFade.value = still ? 1 : THREE.MathUtils.clamp((clock - tile.shownAt) / 0.5, 0, 1);
         lampsOf(tile, u, still);
       }
@@ -428,6 +444,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
           uniforms: { ...mesh.material.uniforms, uGround: ground.uGround, uWaveShift: ground.uWaveShift, uMapView: mapView },
         });
         shown.push([mesh, mesh.visible, mesh.material]);
+        coarsen(tile, 0); // plants stand on it, however near we come
         mesh.visible = true;
         mesh.material = mesh.userData.chart;
       }
@@ -437,27 +454,30 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
       render(chart);
       for (const tile of others) tile.mesh.visible = true;
       for (const [mesh, visible, material] of shown) { mesh.visible = visible; mesh.material = material; }
+      for (const tile of drawn) coarsen(tile, tile.weave);
       home.add(group);
     },
 
     /**
      * Go over the squares of nearby ground where plants could grow: 1 for
-     * bushes, 2 for grass; how far east and south of the camera; half the size
+     * bushes, 2 for grass; how far east and south of the camera; half the size;
+     * how low and how high it lies
      */
     eachPlot(reach, visit) {
       for (const tile of drawn) {
         if (tile.near > reach * 1.5) continue;
         let from = tile;
         while (!from.photo) from = from.parent;
-        const across = from.plots ? Math.sqrt(from.plots.length) : 1;
+        const across = from.plots ? Math.sqrt(from.plots.length / 3) : 1;
         const n = across / 2 ** (tile.z - from.z); // of its squares, along our side
         const [i0, j0] = [(tile.x * n) % across, (tile.y * n) % across];
         const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
         const half = tile.size / n / 2;
         for (let j = 0; j < n; j++) {
           for (let i = 0; i < n; i++) {
-            const what = from.plots ? from.plots[Math.floor(j0 + j) * across + Math.floor(i0 + i)] : 3;
-            if (what) visit(what, x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half);
+            const plot = (Math.floor(j0 + j) * across + Math.floor(i0 + i)) * 3;
+            const [what, low, high] = from.plots ? from.plots.subarray(plot, plot + 3) : [3, 0, from.peak];
+            if (what) visit(what, x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half, low, high);
           }
         }
       }
@@ -471,9 +491,10 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
 
     /**
      * Show only what can cast a shadow into a box around a point. Where the
-     * mesh is finer than `coarse` km, a shallower tile stands in for it.
+     * mesh is finer than `coarse` km, a shallower tile stands in for it. The
+     * ground may be `off` by some km.
      */
-    prepareShadow(center, direction, radius, tall, coarse = 0) {
+    prepareShadow(center, direction, radius, tall, coarse = 0, off = 0) {
       for (const tile of casters) tile.mesh.visible = false;
       for (const tile of drawn) tile.mesh.visible = false;
       casters.clear();
@@ -483,6 +504,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
         if (casters.has(from)) continue;
         casters.add(from);
         if (from !== tile) place(from);
+        coarsen(from, weaveFor(from, off));
         const d = local.copy(from.bent).sub(center);
         const along = d.dot(direction);
         const across = Math.sqrt(Math.max(0, d.lengthSq() - along * along));
@@ -493,7 +515,10 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, cache = 60
     restore() {
       for (const tile of casters) tile.mesh.visible = false;
       casters.clear();
-      for (const { mesh, inView } of drawn) mesh.visible = inView;
+      for (const tile of drawn) {
+        tile.mesh.visible = tile.inView;
+        coarsen(tile, tile.weave);
+      }
     },
 
     /** Height of the ground in km, as drawn from a given altitude */
@@ -548,31 +573,38 @@ function sampleGrid(grid, n, u, v) {
        + (grid[y1 * n + x0] * (1 - fx) + grid[y1 * n + x1] * fx) * fy;
 }
 
-// Every tile has the same topology: a grid with a skirt around the edge
-const { gridIndex, gridUv } = (() => {
+// Every tile has the same topology: a grid with a skirt around the edge. The
+// same with every second, fourth and eighth row follows in the index.
+const { gridIndex, gridUv, weaves } = (() => {
   const uv = [];
   const index = [];
   for (let j = 0; j < ROW; j++) {
     for (let i = 0; i < ROW; i++) uv.push(i / SEGMENTS, j / SEGMENTS);
-  }
-  for (let j = 0; j < SEGMENTS; j++) {
-    for (let i = 0; i < SEGMENTS; i++) {
-      const a = j * ROW + i;
-      index.push(a, a + ROW, a + 1, a + 1, a + ROW, a + ROW + 1);
-    }
   }
   const rim = [];
   for (let i = 0; i < SEGMENTS; i++) rim.push(i);
   for (let j = 0; j < SEGMENTS; j++) rim.push(j * ROW + SEGMENTS);
   for (let i = SEGMENTS; i > 0; i--) rim.push(SEGMENTS * ROW + i);
   for (let j = SEGMENTS; j > 0; j--) rim.push(j * ROW);
-  rim.forEach((v, k) => {
-    uv.push(uv[v * 2], uv[v * 2 + 1]);
-    const next = (k + 1) % rim.length;
-    const s = ROW * ROW;
-    index.push(v, s + k, rim[next], rim[next], s + k, s + next);
+  for (const v of rim) uv.push(uv[v * 2], uv[v * 2 + 1]);
+  const weaves = [1, 2, 4, 8].map((step) => {
+    const start = index.length;
+    for (let j = 0; j < SEGMENTS; j += step) {
+      for (let i = 0; i < SEGMENTS; i += step) {
+        const a = j * ROW + i;
+        const below = a + step * ROW;
+        index.push(a, below, a + step, a + step, below, below + step);
+      }
+    }
+    for (let k = 0; k < rim.length; k += step) {
+      const next = (k + step) % rim.length;
+      const s = ROW * ROW;
+      index.push(rim[k], s + k, rim[next], rim[next], s + k, s + next);
+    }
+    return { start, count: index.length - start };
   });
   return {
+    weaves,
     gridIndex: new THREE.BufferAttribute(new Uint16Array(index), 1),
     gridUv: new THREE.BufferAttribute(new Float32Array(uv), 2),
   };
@@ -636,6 +668,7 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
   geometry.setAttribute('aHeight', new THREE.BufferAttribute(heights, 2));
   geometry.setAttribute('uv', gridUv);
   geometry.setIndex(gridIndex);
+  geometry.setDrawRange(weaves[0].start, weaves[0].count);
   geometry.boundingSphere = new THREE.Sphere(); // or three measures one for sorting, which is already done
 
   const slopes = new THREE.DataTexture(slope, n, n, THREE.RGBAFormat, slope instanceof Uint16Array ? THREE.HalfFloatType : THREE.UnsignedByteType);

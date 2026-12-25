@@ -260,7 +260,7 @@ export function createPipeline(renderer, maps, level = 2) {
       eye.updateProjectionMatrix();
       matrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
         .multiply(eye.projectionMatrix).multiply(eye.matrixWorldInverse);
-      terrain.prepareShadow(center, sunLocal, radius, tall, scale > 1 ? step * 2.5 : 0);
+      terrain.prepareShadow(center, sunLocal, radius, tall, scale > 1 ? step * 2.5 : 0, thrifty ? step * 0.2 : 0);
       shadowTarget.viewport.set(corner[0] * shadowSize, corner[1] * shadowSize, shadowSize, shadowSize);
       shadowTarget.scissor.copy(shadowTarget.viewport);
       renderer.setRenderTarget(shadowTarget);
@@ -337,9 +337,9 @@ export function createPipeline(renderer, maps, level = 2) {
   /** How this frame's view relates to the last one's */
   function compare(view, cut) {
     const { k } = view;
-    // Between two frames of constant curvature the world just
-    // rolls about its centre, so reprojection is one rigid transform, worked
-    // out here in double precision.
+    // While it's whole, one way or the other, the world just rolls about its
+    // centre, so reprojection is one rigid transform, worked out here in double
+    // precision. Half open it only does so nearby, as if it weren't bent.
     if (previous) {
       const roll = previous.rotation.clone().transpose().multiply(rotation);
       const s = k > 0 ? 1 : -1;
@@ -352,6 +352,7 @@ export function createPipeline(renderer, maps, level = 2) {
       const shift = view.dir.clone().sub(previous.dir).multiplyScalar(EARTH_RADIUS);
       past.uPrevConvex.value.copy(previous.rotation).transpose()
         .multiply(m4.makeTranslation(shift)).multiply(rotation);
+      if (Math.abs(Math.abs(k * EARTH_RADIUS) - 1) > 1e-6) past.uPrevRigid.value.copy(past.uPrevConvex.value);
       past.uPrevCamRot.value.copy(previous.camRot);
       past.uPrevAlt.value = previous.alt;
       past.uPrevK.value = previous.k;

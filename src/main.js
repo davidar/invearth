@@ -39,7 +39,7 @@ let quality = Number(params.get('scale')) || 1; // resolution
 const adaptive = !params.has('scale');
 
 // How much detail to draw: 0 for phones, 2 for proper graphics cards
-const DETAIL = [{ detail: 0.62, cache: 220 }, { detail: 0.7, cache: 420 }, { detail: 1, cache: 600 }, { detail: 1.35, cache: 900 }];
+const DETAIL = [{ detail: 0.62, slack: 1, cache: 220 }, { detail: 0.7, slack: 0.5, cache: 420 }, { detail: 1, slack: 0, cache: 600 }, { detail: 1.35, slack: 0, cache: 900 }];
 const touch = matchMedia('(pointer: coarse)').matches;
 const phone = touch && Math.min(screen.width, screen.height) < 820;
 let level = params.has('level') ? clamp(Math.round(Number(params.get('level'))), 0, 3) : phone ? 0 : 2;   // 3 is for rendering video
@@ -483,6 +483,7 @@ async function init() {
     level = value;
     pipeline.level = plants.level = city.level = level;
     terrain.detail = DETAIL[level].detail;
+    terrain.slack = DETAIL[level].slack;
     terrain.cache = DETAIL[level].cache;
   }
 

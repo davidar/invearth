@@ -218,7 +218,7 @@ export const cloudFragment = /* glsl */ `
 `;
 
 export const reprojectChunk = /* glsl */ `
-  uniform mat4 uPrevRigid;     // this frame's local -> last frame's local
+  uniform mat4 uPrevRigid;     // this frame's local -> last frame's local, if the world is whole
   uniform mat4 uPrevConvex;    // the same, before either is bent
   uniform mat3 uPrevCamRot;
   uniform float uPrevAlt;
@@ -228,7 +228,7 @@ export const reprojectChunk = /* glsl */ `
   // Where something now at p, t away, was on the screen last frame
   bool before(vec3 p, float t, out vec2 uv) {
     vec3 q;
-    if (uPrevK == uK) {
+    if (uPrevK == uK && abs(abs(uK) * R - 1.0) < 1e-5) {
       q = (uPrevRigid * vec4(p, 1.0)).xyz;
     } else if (t > 1e5) {
       q = p;

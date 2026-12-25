@@ -331,17 +331,36 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
 
   let peak = 0;
   for (let i = 0; i < grid.length; i++) if (grid[i] > peak) peak = grid[i];
-  return { positions, heights, slope, grid, base, n, peak, wet: water.includes(1), mapped: !!mapped, plots };
+  return { positions, heights, slope, grid, base, n, peak, rough: [2, 4, 8].map((step) => roughness(at, step) + (width * step / SEGMENTS) ** 2 / (8 * R)), wet: water.includes(1), mapped: !!mapped, plots };
+}
+
+/** How far off the ground would be if drawn with only every so many rows of the mesh, km */
+function roughness(at, step) {
+  let worst = 0;
+  for (let j = 0; j < SEGMENTS; j += step) {
+    for (let i = 0; i < SEGMENTS; i += step) {
+      const [a, b, c, d] = [at(i, j), at(i + step, j), at(i, j + step), at(i + step, j + step)];
+      for (let y = 0; y <= step; y++) {
+        for (let x = 0; x <= step; x++) {
+          const [u, v] = [x / step, y / step];
+          const flat = u + v < 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
+          worst = Math.max(worst, Math.abs(flat - at(i + x, j + y)));
+        }
+      }
+    }
+  }
+  return worst;
 }
 
 /**
- * Which squares of a tile plants could grow on: 1 for bushes, 2 for grass. The
- * rules are those of shaders/plants.js, somewhat relaxed: this is only for
- * skipping ground that's sure to be bare.
+ * For each square of a tile: what could grow on it (1 for bushes, 2 for grass),
+ * and how low and how high the ground is where it does, km. The rules are those
+ * of shaders/plants.js, somewhat relaxed: this is only for skipping ground
+ * that's sure to be bare, or out of sight.
  */
 const LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i < 11 ? i / 3294.6 : ((i / 255 + 0.055) / 1.055) ** 2.4));
 function findPlots(colour, grid, water, n) {
-  const plots = new Uint8Array(PLOTS * PLOTS);
+  const plots = new Float32Array(PLOTS * PLOTS * 3);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const k = j * n + i;
@@ -352,7 +371,10 @@ function findPlots(colour, grid, water, n) {
       const light = 0.25 * r + 0.6 * g + 0.15 * b;
       const green = (g - 0.5 * (r + b)) / (g + 0.004);
       if (green < -0.08 || light > 0.23) continue;
-      plots[Math.floor((j * PLOTS) / n) * PLOTS + Math.floor((i * PLOTS) / n)] |= green > 0.03 && light < 0.12 ? 3 : 2;
+      const plot = (Math.floor((j * PLOTS) / n) * PLOTS + Math.floor((i * PLOTS) / n)) * 3;
+      plots[plot + 1] = plots[plot] ? Math.min(plots[plot + 1], grid[k] / 1000) : grid[k] / 1000;
+      plots[plot + 2] = Math.max(plots[plot + 2], grid[k] / 1000);
+      plots[plot] |= green > 0.03 && light < 0.12 ? 3 : 2;
     }
   }
   return plots;

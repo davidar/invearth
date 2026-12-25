@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { bend } from './geo.js';
 import { OTWAY, ALBERNAZ } from './sites.js';
-import { exaggeration } from './terrain.js';
+import { exaggeration, lift } from './terrain.js';
 import {
   mapVertex, mapFragment, plantVertex, plantFragment, plantShadowVertex,
 } from '../shaders/plants.js';
@@ -176,25 +176,35 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   scrap.visible = false;
   group.add(scrap);
 
-  /** Mark the squares of a map that anything could grow on: 1 for bushes, 2 for grass */
+  /** Mark the squares of a map that anything could grow on: 1 for bushes, 2 for grass. And how low and high they are. */
   function findGrowth(map, { x, z, cos, sin }) {
-    const data = new Uint8Array(PATCHES * PATCHES);
+    const kinds = new Uint8Array(PATCHES * PATCHES);
+    const lows = new Float32Array(PATCHES * PATCHES).fill(Infinity);
+    const highs = new Float32Array(PATCHES * PATCHES).fill(-Infinity);
     const scale = PATCHES / (map.reach * 2);
     const to = (v) => THREE.MathUtils.clamp(Math.floor(v * scale), 0, PATCHES - 1);
-    terrain.eachPlot(map.reach, (what, east, south, half) => {
+    terrain.eachPlot(map.reach, (what, east, south, half, low, high) => {
       const px = x - map.at[0] + east * cos - south * sin + map.reach;
       const pz = z - map.at[1] + east * sin + south * cos + map.reach;
       const r = half * (Math.abs(cos) + Math.abs(sin));
       if (px + r < 0 || pz + r < 0 || px - r > map.reach * 2 || pz - r > map.reach * 2) return;
       for (let j = to(pz - r); j <= to(pz + r); j++) {
-        for (let i = to(px - r); i <= to(px + r); i++) data[j * PATCHES + i] |= what;
+        for (let i = to(px - r); i <= to(px + r); i++) {
+          const k = j * PATCHES + i;
+          kinds[k] |= what;
+          lows[k] = Math.min(lows[k], low);
+          highs[k] = Math.max(highs[k], high);
+        }
       }
     });
-    map.growth = { at: map.at, data };
+    map.growth = { at: map.at, kinds, lows, highs };
   }
 
-  /** Could anything grow on a square of ground? Yes, until we know better. */
-  function grows(cx, cz, half, what) {
+  /**
+   * How low and how high does the ground lie where something could grow on a
+   * square of it, km? null if nothing could, and false if we don't know yet
+   */
+  function growth(cx, cz, half, what) {
     for (const { growth: known, reach } of maps) {
       if (!known) continue;
       const scale = PATCHES / (reach * 2);
@@ -203,12 +213,18 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
       const j0 = Math.floor((cz - half - known.at[1] + reach) * scale);
       const j1 = Math.floor((cz + half - known.at[1] + reach) * scale);
       if (i0 < 1 || j0 < 1 || i1 >= PATCHES - 1 || j1 >= PATCHES - 1) continue;
+      let [low, high] = [Infinity, -Infinity];
       for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) if (known.data[j * PATCHES + i] & what) return true;
+        for (let i = i0; i <= i1; i++) {
+          const k = j * PATCHES + i;
+          if (!(known.kinds[k] & what)) continue;
+          low = Math.min(low, known.lows[k]);
+          high = Math.max(high, known.highs[k]);
+        }
       }
-      return false;
+      return low > high ? null : [low, high];
     }
-    return true;
+    return false;
   }
 
   function survey(frame) {
@@ -339,17 +355,26 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
               const cz = bz + side / 2;
               const away = Math.hypot(cx, cz);
               if (away - side * 0.71 > far || away + side * 0.71 < reach[0]) continue;
-              if (!frame.offline && !grows(cx + x, cz + z, side / 2, ring.grass ? 2 : 1)) continue;
-              // In view? Ground height isn't known here, so allow for the slope
-              sphere.center.set(cx * cos + cz * sin, frame.groundHeight, -cx * sin + cz * cos);
+              const land = !frame.offline && growth(cx + x, cz + z, side / 2, ring.grass ? 2 : 1);
+              if (land === null) continue;
+              // In view? If we don't know how high it is, allow for a slope
+              const room = ring.grass ? 0.0015 : 0.012; // for the plants themselves
+              const wide = side * 0.75 + room;
+              const slope = wide + Math.min(away * 0.35, 0.09);
+              const low = land ? lift(land[0], common.uExag.value) - 0.003 : frame.groundHeight - slope;
+              const high = land ? lift(land[1], common.uExag.value) + room : frame.groundHeight + slope;
+              const tall = (high - low) / 2;
+              sphere.center.set(cx * cos + cz * sin, low + tall, -cx * sin + cz * cos);
               bend(sphere.center, view.k, sphere.center);
-              sphere.radius = side * 0.75 + 0.012 + Math.min(away * 0.35, 0.09);
-              const seen = frustum.intersectsSphere(sphere);
+              sphere.radius = Math.hypot(wide, tall);
+              const seen = frustum.planes.every(({ normal: n, constant }) =>
+                n.dot(sphere.center) + constant > -wide * Math.hypot(n.x, n.z) - tall * Math.abs(n.y));
               if (!seen && (ring.grass || away > 0.16)) continue; // out of sight, bushes still cast shadows
               const eye = Math.hypot(Math.max(0, away - side * 0.7), clearance);
               const block = pool[blocks.length] ??= { sphere: new THREE.Sphere(), corner: [] };
               block.ring = r;
-              block.shape = ring.grass ? (eye < 0.03 ? 1 : 0) : Math.min(ring.detail.find(([d]) => eye < d * (grand ? 3.6 : scale))[1], this.level + 1);
+              // The coarsest have sprays too long to put right before the lens
+              block.shape = ring.grass ? (eye < 0.03 ? 1 : 0) : Math.min(ring.detail.find(([d]) => eye < d * (grand ? 3.6 : scale))[1], Math.max(this.level + 1, eye < 0.02 ? 2 : 1));
               block.corner = [bx, bz, i * BLOCK, j * BLOCK];
               block.sphere.copy(sphere);
               block.seen = seen;
