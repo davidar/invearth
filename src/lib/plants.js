@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { bend } from './geo.js';
 import { OTWAY, ALBERNAZ } from './sites.js';
-import { exaggeration, lift } from './terrain.js';
+import { exaggeration, lift, blankTile } from './terrain.js';
 import {
   mapVertex, mapFragment, plantVertex, plantFragment, plantShadowVertex,
 } from '../shaders/plants.js';
@@ -169,12 +169,11 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   });
   const flat = new THREE.Camera();
   const mapUniform = { value: new THREE.Vector3() };
-  // Never drawn, only here to have the map's shader compiled with the others
-  const scrap = new THREE.Mesh(undefined, new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3, vertexShader: mapVertex, fragmentShader: mapFragment, side: THREE.DoubleSide,
-  }));
-  scrap.visible = false;
-  group.add(scrap);
+  // For having the maps' shaders ready before there's anything to map
+  const charts = new THREE.Group();
+  charts.add(city.blankChart, blankTile(new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, vertexShader: mapVertex, fragmentShader: mapFragment, depthTest: false, side: THREE.DoubleSide,
+  })));
 
   /** Mark the squares of a map that anything could grow on: 1 for bushes, 2 for grass. And how low and high they are. */
   function findGrowth(map, { x, z, cos, sin }) {
@@ -295,7 +294,12 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     const key = `${pass} ${ring} ${shape}`;
     let crowd = crowds.get(key);
     if (!crowd) {
-      const geometry = new THREE.InstancedBufferGeometry().copy((RINGS[ring].grass ? tufts : domes)[shape]);
+      const { attributes, index } = (RINGS[ring].grass ? tufts : domes)[shape];
+      const geometry = new THREE.InstancedBufferGeometry();
+      Object.assign(geometry.attributes, attributes);
+      geometry.setIndex(index);
+      geometry.boundingSphere = new THREE.Sphere(); // unused, and three would go over all the points for it
+      geometry.instanceCount = 1;
       const corners = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4, false, BLOCK * BLOCK).setUsage(THREE.DynamicDrawUsage);
       geometry.setAttribute('aBlock', corners);
       const mesh = new THREE.Mesh(geometry, outfits[ring][pass < 2 ? 'look' : 'shadow']);
@@ -307,7 +311,10 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     }
     return crowd;
   }
-  for (const [pass, ring, shape] of [[1, 0, 2], [1, 2, 0], [2, 0, 0]]) crowdOf(pass, ring, shape); // to be compiled in time
+  // All that there is, to have it ready in time
+  domes.forEach((_, shape) => crowdOf(1, 0, shape));
+  tufts.forEach((_, shape) => crowdOf(1, 2, shape));
+  crowdOf(2, 0, 0);
 
   const pool = [];
   let blocks = [];      // those in reach, nearest first
@@ -317,6 +324,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   return {
     group,
     maps,
+    charts: { scene: charts, target: maps[0].target },
     level,
     prepare(frame) {
       const { view, clearance, frustum, altitude } = frame;

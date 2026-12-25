@@ -4,6 +4,7 @@ import { bendChunk, liftChunk } from '../shaders/world.js';
 import { terrainVertex, terrainFragment, ROCKY } from '../shaders/terrain.js';
 import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
+import { photoTexture, release, sentOff } from './gpu.js';
 
 const MIN_ZOOM = 3;
 const IMAGE_ZOOM = 18;       // the sharpest photographs there are
@@ -17,8 +18,9 @@ const WATER_ZOOM = [8, 16];  // where rivers and lakes are taken from the map
 const SPLIT = 1.25;          // split a tile when nearer than this many of its widths
 const SITE_SPLIT = 2.4;      // the same where the ground is sculpted: cliffs need a finer mesh
 const MAX_REQUESTS = 16;
-const UPLOAD_TIME = 4;       // ms a frame
+const UPLOADS = 2;           // tiles to take in per frame
 const PACE = 3;              // frames from one choice of tiles to the next
+const SURVEYED = 6;          // km around us that plants are mapped in, in view or not
 const SEGMENTS = 64;
 const ROW = SEGMENTS + 1;
 export const NOISE_PERIOD = 8; // km; matches the shaders
@@ -270,9 +272,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     const y0 = Math.floor(py) - 2;
     const n = Math.ceil(scale) + 6;
     const data = new Float32Array(n * n);
-    const clampTo = (v) => Math.min(from.n - 1, Math.max(0, v));
+    // Beyond the tile its rim goes on
+    const inside = [Math.max(0, -x0), Math.min(n, from.n - x0)];
     for (let j = 0; j < n; j++) {
-      for (let i = 0; i < n; i++) data[j * n + i] = from.base[clampTo(y0 + j) * from.n + clampTo(x0 + i)];
+      const row = Math.min(from.n - 1, Math.max(0, y0 + j)) * from.n;
+      data.fill(from.base[row], j * n, j * n + inside[0]);
+      data.set(from.base.subarray(row + x0 + inside[0], row + x0 + inside[1]), j * n + inside[0]);
+      data.fill(from.base[row + from.n - 1], j * n + inside[1], (j + 1) * n);
     }
     return { data, n, x0: px - x0, y0: py - y0, scale };
   }
@@ -312,6 +318,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     set home(scene) { home = scene; scene.add(group); },
     shared,
     shadowMaterial,
+    blank: blankTile(shadowMaterial),
     get drawn() { return drawn; },
     get isSettled() { return !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && clock > lampsCame + 0.8; },
     get stats() { return { tiles: tiles.size, drawn: drawn.length, loading: jobs.size, queued: queue.length }; },
@@ -325,10 +332,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
      * Stream around some eyes: { dir, altitude, k, matrix, frustum }. The
      * first is the camera; the rest are where it's going.
      */
-    update(eyes, dt, budget = UPLOAD_TIME, sun = null) {
+    update(eyes, dt, uploads = UPLOADS, sun = null) {
       clock += dt;
-      const start = performance.now();
-      while (arrived.length && performance.now() - start < budget) {
+      for (let i = 0; i < uploads && arrived.length; i++) {
         const { tile, result } = arrived.shift();
         if (result.streets) {
           tile.lamps = result.lights ? lampTexture(result) : lightless;
@@ -338,7 +344,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         Object.assign(tile, {
           wet: result.wet, mapped: result.mapped, grid: result.grid, base: result.base, n: result.n, peak: result.peak, rough: result.rough, plots: result.plots, state: 'ready',
         });
-        tile.photo = result.satellite ? photoTexture(result.satellite, anisotropy) : null;
+        tile.photo = result.photo ? photoTexture(result.photo, anisotropy) : null;
         tile.mesh = buildMesh(tile, result, shared);
         // Left to three, all four of a family would go up in the frame that first shows them
         for (const texture of [tile.photo, tile.mesh.material.uniforms.uSlope.value]) if (texture) renderer.initTexture(texture);
@@ -352,7 +358,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         split += THREE.MathUtils.clamp(goal - split, -dt * 0.15, dt * 0.15);
         dirty = true;
       }
-      if (budget === UPLOAD_TIME && frame % PACE) return;
+      if (uploads === UPLOADS && frame % PACE) return;
       const moved = eyes.length !== lastEyes.length || eyes.some((eye, i) =>
         eye.dir.distanceTo(lastEyes[i].dir) * R + Math.abs(eye.altitude - lastEyes[i].altitude)
           > Math.max(0.003, eye.altitude * 0.02));
@@ -391,15 +397,15 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       eye.set(0, altitude, 0);
       place = (tile) => {
         const { mesh } = tile;
-        mesh.matrixWorld.copy(matrix).multiply(offset.makeTranslation(tile.center));
-        const c = local.setFromMatrixPosition(mesh.matrixWorld);
+        const c = local.copy(tile.center).applyMatrix4(matrix);
+        mesh.matrixWorld.copy(matrix).setPosition(c);
         const arc = R * Math.atan2(Math.hypot(c.x, c.z), R + c.y);
         bend(c, k, sphere.center);
         // Bent any other way than the Earth is, the ground gets wider with distance
         const end = Math.min(arc + tile.size * 0.7, R * 3);
         const wider = whole ? 1 : Math.min(2.4, Math.max(1, Math.sin(end * k) / k / (R * Math.sin(end / R))));
         sphere.radius = (tile.size * 0.8 + lift(tile.peak, shared.uExag.value)) * wider;
-        tile.bent = sphere.center.clone();
+        (tile.bent ??= new THREE.Vector3()).copy(sphere.center);
         tile.radius = sphere.radius;
         return arc;
       };
@@ -411,6 +417,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         mesh.renderOrder = tile.near;
         tile.inView = arc + tile.size * 0.5 < limit && frustum.intersectsSphere(sphere);
         mesh.visible = tile.inView;
+        // Seen from here, how far off may it be? Never by much, or it would reach up to the clouds
+        const away = Math.max(0, tile.distance - lift(tile.peak, shared.uExag.value));
+        tile.weave = weaveFor(tile, Math.min(away * ground.uPixel.value * slack, 0.1));
+        coarsen(tile, tile.weave);
+        if (!tile.inView && tile.near > SURVEYED) continue; // it can only cast a shadow
         const u = mesh.material.uniforms;
         const { parent } = tile;
         u.uHasParent.value = parent?.mesh ? 1 : 0;
@@ -421,10 +432,6 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
           u.uParentSlope.value = parent.mesh.material.uniforms.uSlope.value;
           u.uMorph.value = splitsAt(parent);
         }
-        // Seen from here, how far off may it be? Never by much, or it would reach up to the clouds
-        const away = Math.max(0, tile.distance - lift(tile.peak, shared.uExag.value));
-        tile.weave = weaveFor(tile, Math.min(away * ground.uPixel.value * slack, 0.1));
-        coarsen(tile, tile.weave);
         u.uFade.value = still ? 1 : THREE.MathUtils.clamp((clock - tile.shownAt) / 0.5, 0, 1);
         lampsOf(tile, u, still);
       }
@@ -491,11 +498,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     only(test) { for (const tile of drawn) tile.mesh.visible = tile.inView && test(tile); },
 
     /**
-     * Show only what can cast a shadow into a box around a point. Where the
-     * mesh is finer than `coarse` km, a shallower tile stands in for it. The
-     * ground may be `off` by some km.
+     * Show only what can cast a shadow into a box around a point, and one that
+     * `falls` on something in view. Where the mesh is finer than `coarse` km, a
+     * shallower tile stands in for it. The ground may be `off` by some km.
      */
-    prepareShadow(center, direction, radius, tall, coarse = 0, off = 0) {
+    prepareShadow(center, direction, radius, tall, falls, coarse = 0, off = 0) {
       for (const tile of casters) tile.mesh.visible = false;
       for (const tile of drawn) tile.mesh.visible = false;
       casters.clear();
@@ -509,7 +516,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         const d = local.copy(from.bent).sub(center);
         const along = d.dot(direction);
         const across = Math.sqrt(Math.max(0, d.lengthSq() - along * along));
-        from.mesh.visible = across < radius * 1.45 + from.radius && Math.abs(along) < tall + from.radius;
+        from.mesh.visible = across < radius * 1.45 + from.radius && Math.abs(along) < tall + from.radius && falls(from.bent, from.radius);
       }
     },
 
@@ -556,7 +563,6 @@ function windowOf(tile, from, window) {
   window.set((tile.x / n) % 1, (tile.y / n) % 1, 1 / n);
 }
 
-const offset = new THREE.Matrix4();
 const local = new THREE.Vector3();
 const eye = new THREE.Vector3();
 const sphere = new THREE.Sphere();
@@ -611,6 +617,17 @@ const { gridIndex, gridUv, weaves } = (() => {
   };
 })();
 
+/** Ground with nothing to it, to try shaders on */
+export function blankTile(material) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(gridUv.count * 3), 3));
+  geometry.setAttribute('aHeight', new THREE.BufferAttribute(new Float32Array(gridUv.count * 2), 2));
+  geometry.setAttribute('uv', gridUv);
+  geometry.setIndex(gridIndex);
+  geometry.setDrawRange(0, 3);
+  return new THREE.Mesh(geometry, material);
+}
+
 function createShadowMaterial(shared) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -635,16 +652,6 @@ function createShadowMaterial(shared) {
   });
 }
 
-function photoTexture(bitmap, anisotropy) {
-  const texture = new THREE.Texture(bitmap);
-  texture.flipY = false;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = anisotropy;
-  texture.needsUpdate = true;
-  texture.onUpdate = () => { bitmap.close(); texture.onUpdate = null; };
-  return texture;
-}
-
 function lampTexture({ lights, size }) {
   const texture = new THREE.DataTexture(lights, size, size, THREE.RGFormat);
   texture.magFilter = THREE.LinearFilter;
@@ -652,6 +659,7 @@ function lampTexture({ lights, size }) {
   texture.generateMipmaps = true;
   texture.anisotropy = 4;
   texture.needsUpdate = true;
+  texture.onUpdate = () => release(lights);
   return texture;
 }
 
@@ -665,8 +673,8 @@ white.needsUpdate = true;
 
 function buildMesh(tile, { positions, heights, slope, n }, shared) {
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('aHeight', new THREE.BufferAttribute(heights, 2));
+  geometry.setAttribute('position', sentOff(new THREE.BufferAttribute(positions, 3)));
+  geometry.setAttribute('aHeight', sentOff(new THREE.BufferAttribute(heights, 2)));
   geometry.setAttribute('uv', gridUv);
   geometry.setIndex(gridIndex);
   geometry.setDrawRange(weaves[0].start, weaves[0].count);
@@ -677,6 +685,7 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
   slopes.minFilter = THREE.LinearMipmapLinearFilter;
   slopes.generateMipmaps = true;
   slopes.needsUpdate = true;
+  slopes.onUpdate = () => release(slope);
 
   const cape = tile.z < 13 ? null : CAPES.find(({ at }) => at.distanceTo(tile.center) < ROCKY + tile.size);
   const material = new THREE.ShaderMaterial({

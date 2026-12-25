@@ -1,6 +1,7 @@
 import { SITES, sculpt, toSite } from './sites.js';
 import { drawStreets } from './streets.js';
 import { loadVectors, readLayer } from './mvt.js';
+import { loadBitmap, unpack } from './photo.js';
 
 /**
  * Turns one map tile into something ready to upload: decodes the elevation,
@@ -41,19 +42,14 @@ self.onmessage = async ({ data: job }) => {
       job.water && loadVectors(job.water.url).then((tile) => waterMask(tile, job.water, job.patch ? FINE : DEM)).catch(() => null),
     ]);
     const tile = build(job, satellite, elevation, job.coast && await coast(job.coast).catch(() => null), mapped);
-    const buffers = new Set(satellite ? [satellite] : []);
-    for (const a of [tile.positions, tile.heights, tile.slope, tile.grid, tile.base, tile.plots]) if (a) buffers.add(a.buffer);
-    self.postMessage({ id: job.id, satellite, ...tile }, [...buffers]);
+    const photo = satellite && unpack(satellite);
+    const buffers = new Set();
+    for (const a of [photo?.data, tile.positions, tile.heights, tile.slope, tile.grid, tile.base, tile.plots]) if (a) buffers.add(a.buffer);
+    self.postMessage({ id: job.id, photo, ...tile }, [...buffers]);
   } catch (error) {
     self.postMessage({ id: job.id, error: error.message, status: error.status ?? 0 });
   }
 };
-
-async function loadBitmap(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-  return createImageBitmap(await response.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-}
 
 function pixels(bitmap, n) {
   ctx.drawImage(bitmap, 0, 0, n, n);

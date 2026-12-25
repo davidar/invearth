@@ -1,5 +1,6 @@
 import earcut from 'three/src/extras/lib/earcut.js';
 import { loadVectors, readLayer } from './mvt.js';
+import { loadBitmap, unpack } from './photo.js';
 
 /**
  * Stands the buildings of one map tile on the ground: walls and roofs out of
@@ -36,7 +37,7 @@ self.onmessage = async ({ data: job }) => {
     }
     const built = await build(job);
     const buffers = Object.values(built).filter((v) => ArrayBuffer.isView(v)).map((v) => v.buffer);
-    if (built.photo) buffers.push(built.photo);
+    if (built.photo) buffers.push(built.photo.data.buffer);
     self.postMessage({ id: job.id, ...built }, buffers);
   } catch (error) {
     self.postMessage({ id: job.id, error: error.message });
@@ -80,9 +81,11 @@ async function towering(url, tall) {
 }
 
 async function loadPixels(url) {
-  const response = await fetch(url);
-  if (!response.ok) return null;
-  const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const bitmap = await loadBitmap(url).catch((error) => {
+    if (error.status) return null;
+    throw error;
+  });
+  if (!bitmap) return null;
   ctx.drawImage(bitmap, 0, 0, DEM, DEM);
   return { bitmap, data: ctx.getImageData(0, 0, DEM, DEM).data };
 }
@@ -248,7 +251,7 @@ async function build({ x, y, vectors, elevation, window, satellite, avoid, iron,
 
   return {
     at: new Int16Array(at), tall: new Uint16Array(tall), wall: new Uint16Array(wall), look: new Uint8Array(look),
-    index: new Uint32Array(index), lowest: lowest / 1000, peak: peak / 1000, photo: picture?.bitmap ?? null, open: towers.size > 0,
+    index: new Uint32Array(index), lowest: lowest / 1000, peak: peak / 1000, photo: picture ? unpack(picture.bitmap) : null, open: towers.size > 0,
   };
 }
 

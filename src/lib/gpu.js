@@ -39,6 +39,49 @@ export function createGpu(renderer) {
   };
 }
 
+/** It's on the graphics card now. Give the memory back at once, or the browser will stop to clear it all away some day */
+export const release = (array) => array.buffer.transfer?.(0);
+export function sentOff(attribute) {
+  attribute.onUpload(() => release(attribute.array));
+  return attribute;
+}
+
+export function photoTexture({ data, width, height }, anisotropy) {
+  const texture = new THREE.DataTexture(data, width, height);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  texture.onUpdate = () => release(data);
+  return texture;
+}
+
+/** How long the graphics card takes over things, where the browser will say. It does so a few frames later. */
+export function createStopwatch(gl) {
+  const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  if (!timer) return null;
+  const free = [];
+  const running = [];
+  return {
+    start() {
+      running.push(free.pop() ?? gl.createQuery());
+      gl.beginQuery(timer.TIME_ELAPSED_EXT, running.at(-1));
+    },
+    stop() { gl.endQuery(timer.TIME_ELAPSED_EXT); },
+    /** Milliseconds for each time that has become known since we last asked */
+    read() {
+      const times = [];
+      while (running.length && gl.getQueryParameter(running[0], gl.QUERY_RESULT_AVAILABLE)) {
+        times.push(gl.getQueryParameter(running[0], gl.QUERY_RESULT) / 1e6);
+        free.push(running.shift());
+      }
+      return gl.getParameter(timer.GPU_DISJOINT_EXT) ? [] : times;
+    },
+  };
+}
+
 /** A tileable block of cloud-like noise. r: billows, g and b: cells, a: smooth */
 export function createNoise(gpu) {
   const noise = new THREE.WebGL3DRenderTarget(NOISE_SIZE, NOISE_SIZE, NOISE_SIZE, {

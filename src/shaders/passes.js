@@ -8,11 +8,20 @@ export const fullscreenVertex = /* glsl */ `
   }
 `;
 
+/** What we draw into may be larger than what's in use. Look at uv of the part that is */
+export const partChunk = /* glsl */ `
+  vec4 within(sampler2D image, vec2 uv, vec2 size) {
+    return textureLod(image, clamp(uv * size, vec2(0.5), size - 0.5) / vec2(textureSize(image, 0)), 0.0);
+  }
+`;
+
 export const viewChunk = /* glsl */ `
+  ${partChunk}
   uniform mat3 uCamRot;
   uniform vec2 uTan;      // tan of half the field of view
   uniform vec2 uJitter;   // in ndc
   uniform vec2 uResolution;
+  uniform vec2 uCloudSize; // the same for clouds, which may be drawn smaller
   uniform float uFrameIndex;
   in vec2 vUv;
   vec3 viewRay(vec2 uv) {
@@ -138,7 +147,7 @@ export const cloudFragment = /* glsl */ `
     vec3 rd = viewRay(vUv);
     vec3 ro = vec3(0.0, uAlt, 0.0);
 
-    float tEnd = textureLod(uGDist, vUv, 0.0).r;
+    float tEnd = within(uGDist, vUv, uResolution).r;
     if (tEnd <= 0.0) tEnd = firstHit(shell(rd.y, uAlt, 0.0));
 
     // The nearest stretch of the ray inside the deck
@@ -173,7 +182,7 @@ export const cloudFragment = /* glsl */ `
       float t = from + ds * (within == 0 ? j : (float(3 - within) + j) / 3.0);
       Place g = locate(ro + rd * t);
       if (g.a > PI) break;
-      cloudPixel = t * 2.0 * uTan.y / uResolution.y;
+      cloudPixel = t * 2.0 * uTan.y / uCloudSize.y;
       float d = cloudDensity(g.dir, g.h, true, 1.0 - smoothstep(0.25, 0.8, cloudPixel));
       if (within == 0) {
         if (d > 0.0) within = 3;
@@ -275,12 +284,13 @@ export const cloudFilterFragment = /* glsl */ `
   uniform sampler2D uDepth;
   uniform sampler2D uLightBefore;
   uniform sampler2D uDepthBefore;
+  uniform vec2 uCloudSizeBefore;
   const float NONE = 1000.0;   // km; nothing is marched further than this
   uniform float uReset;
   layout(location = 0) out vec4 outLight;
   layout(location = 1) out vec4 outDepth;
   void main() {
-    ivec2 ip = ivec2(gl_FragCoord.xy), last = textureSize(uLight, 0) - 1;
+    ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(uCloudSize) - 1;
     vec4 now = texelFetch(uLight, ip, 0);
     float depth = texelFetch(uDepth, ip, 0).r;
     vec4 m1 = vec4(0.0), m2 = vec4(0.0);
@@ -296,8 +306,8 @@ export const cloudFilterFragment = /* glsl */ `
     vec2 uv;
     if (uReset < 0.5 && before(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, t, uv)) {
       vec4 slack = 1.7 * sd + vec4(min(vec3(0.004), 0.0001 + 0.04 * m1.rgb), 0.001);   // as below
-      vec4 old = clamp(texture(uLightBefore, uv), m1 - slack, m1 + slack);
-      float oldDepth = texelFetch(uDepthBefore, ivec2(uv * vec2(textureSize(uDepthBefore, 0))), 0).r;
+      vec4 old = clamp(within(uLightBefore, uv, uCloudSizeBefore), m1 - slack, m1 + slack);
+      float oldDepth = texelFetch(uDepthBefore, ivec2(uv * uCloudSizeBefore), 0).r;
       const float FRESH = 0.09;
       float wOld = oldDepth < NONE ? (1.0 - old.a) * (1.0 - FRESH) : 0.0, wNow = depth < NONE ? (1.0 - now.a) * FRESH : 0.0;
       if (wOld + wNow > 1e-5) depth = (oldDepth * wOld + depth * wNow) / (wOld + wNow);
@@ -320,6 +330,7 @@ export const taaFragment = /* glsl */ `
   ${reprojectChunk}
   uniform sampler2D uCurrent;
   uniform sampler2D uHistory;
+  uniform vec2 uSizeBefore;
   uniform float uReset;
   uniform float uFresh;        // the least a new frame counts for: more when many are blended anyway
   out vec4 outColor;           // a: how soft moving has made it
@@ -335,7 +346,7 @@ export const taaFragment = /* glsl */ `
     float t = abs(cur.a);
     bool alive = false;
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-      vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(x, y), ivec2(0), textureSize(uCurrent, 0) - 1), 0);
+      vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(x, y), ivec2(0), ivec2(uResolution) - 1), 0);
       vec3 q = squash(s.rgb);
       m1 += q; m2 += q * q;
       t = min(t, abs(s.a));
@@ -354,22 +365,22 @@ export const taaFragment = /* glsl */ `
     float soft = 0.0;
     if (ok && uReset < 0.5) {
       // Sharp (Catmull-Rom) history lookup, five taps
-      vec2 res = vec2(textureSize(uHistory, 0)), pos = uv * res, c = floor(pos - 0.5) + 0.5, f = pos - c;
+      vec2 res = uSizeBefore, pos = uv * res, c = floor(pos - 0.5) + 0.5, f = pos - c;
       vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
       vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
       vec2 w12 = w1 + w2, p0 = (c - 1.0) / res, p3 = (c + 2.0) / res, p12 = (c + w2 / w12) / res;
-      vec4 h = vec4(texture(uHistory, vec2(p12.x, p0.y)).rgb, 1.0) * w12.x * w0.y
-             + vec4(texture(uHistory, vec2(p0.x, p12.y)).rgb, 1.0) * w0.x * w12.y
-             + vec4(texture(uHistory, p12).rgb, 1.0) * w12.x * w12.y
-             + vec4(texture(uHistory, vec2(p3.x, p12.y)).rgb, 1.0) * w3.x * w12.y
-             + vec4(texture(uHistory, vec2(p12.x, p3.y)).rgb, 1.0) * w12.x * w3.y;
+      vec4 h = vec4(within(uHistory, vec2(p12.x, p0.y), res).rgb, 1.0) * w12.x * w0.y
+             + vec4(within(uHistory, vec2(p0.x, p12.y), res).rgb, 1.0) * w0.x * w12.y
+             + vec4(within(uHistory, p12, res).rgb, 1.0) * w12.x * w12.y
+             + vec4(within(uHistory, vec2(p3.x, p12.y), res).rgb, 1.0) * w3.x * w12.y
+             + vec4(within(uHistory, vec2(p12.x, p3.y), res).rgb, 1.0) * w12.x * w3.y;
       vec3 old = squash(max(h.rgb / h.a, 0.0));
       vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
       old = clamp(old, m1 - slack, m1 + slack);
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
       float moved = length((uv - vUv) * uResolution);
-      soft = texture(uHistory, uv).a + 0.4 * dot(f, 1.0 - f);
+      soft = within(uHistory, uv, res).a + 0.4 * dot(f, 1.0 - f);
       float fresh = max(mix(0.07, 0.16, clamp(moved / 12.0, 0.0, 1.0)), 0.07 + 0.07 * min(soft, 1.0));
       fresh = max(fresh, uFresh);
       if (alive) { fresh = 0.75; soft = 0.0; }
@@ -381,12 +392,14 @@ export const taaFragment = /* glsl */ `
 `;
 
 export const downsampleFragment = /* glsl */ `
+  ${partChunk}
   uniform sampler2D uInput;
+  uniform vec2 uSize;        // of the part that's in use
   uniform float uFirst;
   in vec2 vUv;
   out vec4 outColor;
   vec3 tap(vec2 o) {
-    vec3 c = texture(uInput, vUv + o / vec2(textureSize(uInput, 0))).rgb;
+    vec3 c = within(uInput, vUv + o / uSize, uSize).rgb;
     return uFirst > 0.5 ? min(c, vec3(400.0)) : c;
   }
   void main() {
@@ -398,25 +411,28 @@ export const downsampleFragment = /* glsl */ `
 `;
 
 export const upsampleFragment = /* glsl */ `
+  ${partChunk}
   uniform sampler2D uInput;
+  uniform vec2 uSize;
   uniform sampler2D uBase;
   in vec2 vUv;
   out vec4 outColor;
   void main() {
-    vec2 px = 1.0 / vec2(textureSize(uInput, 0));
-    vec3 c = texture(uInput, vUv).rgb * 4.0;
+    vec3 c = within(uInput, vUv, uSize).rgb * 4.0;
     for (int i = 0; i < 4; i++) {
       vec2 o = vec2(i < 2 ? -1.0 : 1.0, (i & 1) == 0 ? -1.0 : 1.0);
-      c += texture(uInput, vUv + o * px).rgb * 2.0;
-      c += texture(uInput, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) * px).rgb;
+      c += within(uInput, vUv + o / uSize, uSize).rgb * 2.0;
+      c += within(uInput, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) / uSize, uSize).rgb;
     }
-    outColor = vec4(mix(texture(uBase, vUv).rgb, c / 16.0, 0.62), 1.0);
+    outColor = vec4(mix(texelFetch(uBase, ivec2(gl_FragCoord.xy), 0).rgb, c / 16.0, 0.62), 1.0);
   }
 `;
 
 /** 1x1: exposure that adapts like an eye, but only part of the way */
 export const exposureFragment = /* glsl */ `
+  ${partChunk}
   uniform sampler2D uInput;
+  uniform vec2 uSize;
   uniform sampler2D uPrevious;
   uniform float uRate;
   uniform float uMax;
@@ -428,7 +444,7 @@ export const exposureFragment = /* glsl */ `
     float sum = 0.0, busy = 0.0;
     for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
       vec2 uv = (vec2(x, y) + 0.5) / 8.0;
-      float light = dot(textureLod(uInput, uv, 0.0).rgb, vec3(0.2126, 0.7152, 0.0722));
+      float light = dot(within(uInput, uv, uSize).rgb, vec3(0.2126, 0.7152, 0.0722));
       sum += log(light + 0.004);
       busy += min(light, 1.5) / 64.0;
     }
@@ -443,9 +459,13 @@ export const exposureFragment = /* glsl */ `
 `;
 
 export const finalFragment = /* glsl */ `
+  ${partChunk}
   uniform sampler2D uInput;
   uniform sampler2D uBloom;
   uniform sampler2D uAround;     // much blurred
+  uniform vec2 uSize;            // how much of each is in use
+  uniform vec2 uBloomSize;
+  uniform vec2 uAroundSize;
   uniform sampler2D uExposure;
   uniform float uFade;
   uniform float uFrameIndex;
@@ -471,23 +491,23 @@ export const finalFragment = /* glsl */ `
   void main() {
     float exposure = texelFetch(uExposure, ivec2(0), 0).r;
     // Sharpen, as far as each spot can bear without ringing (after AMD's RCAS)
-    vec2 px = 1.0 / vec2(textureSize(uInput, 0));
-    vec4 mid = texture(uInput, vUv);
+    vec2 px = 1.0 / uSize;
+    vec4 mid = within(uInput, vUv, uSize);
     vec3 c = tame(mid.rgb * exposure);
-    vec3 a = tame(texture(uInput, vUv + vec2(px.x, 0.0)).rgb * exposure), b = tame(texture(uInput, vUv - vec2(px.x, 0.0)).rgb * exposure);
-    vec3 d = tame(texture(uInput, vUv + vec2(0.0, px.y)).rgb * exposure), e = tame(texture(uInput, vUv - vec2(0.0, px.y)).rgb * exposure);
+    vec3 a = tame(within(uInput, vUv + vec2(px.x, 0.0), uSize).rgb * exposure), b = tame(within(uInput, vUv - vec2(px.x, 0.0), uSize).rgb * exposure);
+    vec3 d = tame(within(uInput, vUv + vec2(0.0, px.y), uSize).rgb * exposure), e = tame(within(uInput, vUv - vec2(0.0, px.y), uSize).rgb * exposure);
     vec3 lo = min(min(a, b), min(d, e)), hi = max(max(a, b), max(d, e));
     vec3 room = max(-min(lo, c) / (4.0 * hi + 1e-5), (1.0 - max(hi, c)) / (4.0 * lo - 4.0 - 1e-5));
     float lobe = clamp(max(room.r, max(room.g, room.b)), -0.1875, 0.0) * mix(0.45, 1.0, clamp(mid.a, 0.0, 1.0));
     c = max((c + lobe * (a + b + d + e)) / (1.0 + 4.0 * lobe), 0.0);
     c = c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 
-    c = mix(c, texture(uBloom, vUv).rgb * exposure, 0.055);
+    c = mix(c, within(uBloom, vUv, uBloomSize).rgb * exposure, 0.055);
     // By night, dim things lose their colour and lean towards blue
     float grey = dot(c, vec3(0.15, 0.60, 0.25));
     c = mix(c, grey * vec3(0.66, 0.92, 1.55), 0.50 * smoothstep(0.8, 1.6, exposure) * (1.0 - smoothstep(0.01, 0.30, grey)));
     // Dodge and burn: eyes adjust to each part of a scene, not to the whole
-    float around = dot(texture(uAround, vUv).rgb, vec3(0.2126, 0.7152, 0.0722)) * exposure;
+    float around = dot(within(uAround, vUv, uAroundSize).rgb, vec3(0.2126, 0.7152, 0.0722)) * exposure;
     c *= clamp(pow(max(around, 1e-3) / 0.30, -0.24), 0.5, 1.5);
     vec2 q = (vUv - 0.5) * vec2(uAspect, 1.0);
     c *= 1.0 - 0.30 * smoothstep(0.35, 1.15, length(q));

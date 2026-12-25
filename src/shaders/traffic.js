@@ -1,4 +1,5 @@
 import { bendChunk } from './world.js';
+import { partChunk } from './passes.js';
 
 /** Lights drawn as points: aircraft on their routes, and the lamps of ships */
 export const lightVertex = /* glsl */ `
@@ -7,7 +8,9 @@ export const lightVertex = /* glsl */ `
   uniform vec3 uSun;
   uniform float uAlt;
   uniform float uTime;
+  ${partChunk}
   uniform vec2 uResolution;
+  uniform vec2 uCloudSize;
   uniform sampler2D uGDist;
   uniform sampler2D uCloudLight;
   in vec3 aFrom;           // ends of the route, Earth frame
@@ -33,14 +36,15 @@ export const lightVertex = /* glsl */ `
     glow *= mix(5.0, 1.0, smoothstep(60.0, 1500.0, d));
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
-    float hidden = textureLod(uGDist, uv, 0.0).r;
+    float hidden = within(uGDist, uv, uResolution).r;
     if (glow < 0.004 || gl_Position.w <= 0.0 || (hidden > 0.0 && hidden < d * 0.98)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vGlow = mix(vec3(1.0, 0.72, 0.62), vec3(1.0, 0.97, 0.92), min(flash, 1.0)) * glow * mix(1.0, textureLod(uCloudLight, uv, 0.0).a, step(uAlt, 4.0));
+    vGlow = mix(vec3(1.0, 0.72, 0.62), vec3(1.0, 0.97, 0.92), min(flash, 1.0)) * glow * mix(1.0, within(uCloudLight, uv, uCloudSize).a, step(uAlt, 4.0));
     gl_PointSize = 4.5 * max(uResolution.y / 1080.0, 0.7);
   }
 `;
 export const shipLightVertex = /* glsl */ `
   uniform float uAlt;
+  ${partChunk}
   uniform vec2 uResolution;
   uniform sampler2D uGDist;
   in vec3 aGlow;           // position is already in the bent world
@@ -49,7 +53,7 @@ export const shipLightVertex = /* glsl */ `
     float d = distance(position, vec3(0.0, uAlt, 0.0));
     gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
-    float hidden = textureLod(uGDist, uv, 0.0).r;
+    float hidden = within(uGDist, uv, uResolution).r;
     if (aGlow.r + aGlow.g <= 0.0 || gl_Position.w <= 0.0 || (hidden > 0.0 && hidden < d * 0.995 - 0.03)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vGlow = aGlow / (1.0 + d * 0.05);
     gl_PointSize = clamp(9.0 / d, 5.0, 26.0) * max(uResolution.y / 1080.0, 0.7);

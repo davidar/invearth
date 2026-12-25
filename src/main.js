@@ -4,6 +4,7 @@ import { View } from './lib/view.js';
 import { loadMap, loadMercatorMap } from './lib/textures.js';
 import { createTerrain } from './lib/terrain.js';
 import { createPipeline } from './lib/pipeline.js';
+import { createStopwatch } from './lib/gpu.js';
 import { createPlants } from './lib/plants.js';
 import { createBirds } from './lib/birds.js';
 import { createCity } from './lib/city.js';
@@ -439,7 +440,7 @@ async function init() {
     }
     // Never let the film's path clip a hill that has just streamed in
     if (view.altitude < height + 0.0025) view.altitude = height + 0.0025;
-    terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : jump?.dark ? 20 : undefined, view.sun);
+    terrain.update([view.eye(aspect), ...eyes], dt, offline ? 1000 : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
     city.update([view.eye(aspect), ...eyes], dt);
     // Nobody sees these, so leave the graphics card to the loading and draw only a few
     if (jump?.dark) {
@@ -470,12 +471,14 @@ async function init() {
     }
   }
 
+  let most = 1;          // of the resolution, that we've room for
   function resize() {
     const dpr = Math.min(window.devicePixelRatio, 2);
     const w = Math.round(window.innerWidth * dpr);
     const h = Math.round(window.innerHeight * dpr);
     if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
-    pipeline.resize(Math.max(16, Math.round(w * quality)), Math.max(16, Math.round(h * quality)));
+    if (quality > most) most = 1;
+    pipeline.resize(...[quality, most].flatMap((part) => [w, h].map((n) => Math.max(16, Math.round(n * part)))));
   }
   window.addEventListener('resize', resize);
 
@@ -512,45 +515,72 @@ async function init() {
   }
 
   // Trade resolution for frame rate, and detail once that has gone far enough
-  const recent = [];     // how long the last frames took
+  const watch = adaptive ? createStopwatch(renderer.getContext()) : null;
+  const least = () => (window.devicePixelRatio < 1.5 ? 0.6 : 0.5);
+  const recent = [];     // how long the last frames took,
+  const drawing = [];    // and the graphics card's part in it
   let pace = 1000 / 30;  // the best this screen and browser can do
-  let slow = 0;          // for how many looks in a row we've been late,
+  let late = 0;          // for how many looks in a row we've been late,
+  let slow = 0;          // or as coarse as we go, and still too slow,
   let calm = 0;          // or all has been well
-  let before = null;     // how things were until we took away some pixels
-  let rest = 0;          // looks to wait after that didn't help
-  let raised = false;
-  let patience = 5;      // looks before we try for more
   function adapt(ms) {
+    const told = watch?.read() ?? [];
     if (!adaptive || document.hidden || jump?.dark || ms > 250) return;
+    drawing.push(...told);
     recent.push(Math.min(ms, 50));
     const mean = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0) / n;
     if (recent.length > 3) pace = clamp(mean(4), 1000 / 60, pace);
+    if (drawing.length >= 12) follow(drawing.sort((a, b) => a - b)[drawing.length >> 1] / (pace * 0.86));
     if (recent.length < 40) return;
     const took = mean(40);
     recent.length = 0;
     if (mode === 'intro') return; // the title is busy loading the film
-    if (took > pace * 1.12) {
+    late = took > pace * 1.12 ? late + 1 : 0;
+    if (late > 15) coarsen();
+    else if (!watch) guess(took);
+  }
+  function coarsen() {
+    late = slow = calm = 0;
+    before = null;
+    if (level > 0) setLevel(level - 1);
+  }
+
+  /** Given how much of the time it has the card needs, a few times a second */
+  function follow(load) {
+    drawing.length = 0;
+    slow = load > 1.05 && quality <= least() ? slow + 1 : 0;
+    if (slow > 15) coarsen();
+    else if (load > 1.04) {
+      calm = 0;
+      setQuality(Math.max(least(), quality * clamp(1 / Math.sqrt(load), 0.9, 0.98)));
+    } else if (quality < 1 && (load < 0.95 || ++calm > 10)) { // cards idle along if we let them, so try now and then
+      calm = 0;
+      setQuality(Math.min(1, quality * clamp(1 / Math.sqrt(load), 1.01, 1.03)));
+    }
+  }
+
+  // Where we aren't told, take away some pixels and see if it helps
+  let before = null;     // how things were until we did
+  let rest = 0;          // looks to wait after it didn't
+  let raised = false;
+  let patience = 5;      // looks before we try for more
+  function guess(took) {
+    if (late) {
       if (raised && calm < 4) patience = Math.min(patience * 2, 40);
       raised = false;
       calm = 0;
-      slow++;
-      const least = window.devicePixelRatio < 1.5 ? 0.6 : 0.5;
       if (before && took > before.took * 0.95) {
         // It's the processor that's late, not the graphics: we may as well see clearly
         setQuality(before.quality);
         before = null;
         rest = 8;
-      } else if (level > 0 && (quality <= least || slow > 15)) {
-        setLevel(level - 1);
-        before = null;
-        slow = 0;
-      } else if (rest > 0) rest--;
-      else if (slow > 1 && quality > least) { // once is an accident
+      } else if (quality <= least()) coarsen();
+      else if (rest > 0) rest--;
+      else if (late > 1) { // once is an accident
         before = { took, quality };
-        setQuality(Math.max(least, quality * clamp(Math.sqrt(pace / took), 0.75, 0.9)));
+        setQuality(Math.max(least(), quality * clamp(Math.sqrt(pace / took), 0.75, 0.9)));
       }
     } else {
-      slow = 0;
       before = null;
       if (took > pace * 1.05 || quality === 1 || ++calm < patience) return;
       if (raised) patience = 5; // the last try went well
@@ -567,15 +597,19 @@ async function init() {
     // Big screens on small chips would take the film's first seconds to get used to
     const pixels = window.innerWidth * window.innerHeight * Math.min(window.devicePixelRatio, 2) ** 2;
     if (level < 2) quality = clamp(Math.sqrt(12e6 / (speed * pixels)), 0.5, 1);
+    most = Math.min(1, quality * 1.3);
   }
   resize();
+  pipeline.rehearse();
   let last = performance.now();
   const loop = () => {
     const now = performance.now();
     adapt(now - last);
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
+    watch?.start();
     frame(dt);
+    watch?.stop();
   };
   if (params.has('manual')) {
     // For rendering stills and the film frame by frame

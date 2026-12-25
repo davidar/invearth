@@ -3,6 +3,7 @@ import { EARTH_RADIUS as R, DEG, latLonToDirection, directionToLatLon, frameAt, 
 import { MAPBOX_TOKEN, vectorUrl, heightUrl, satelliteUrl } from './mapbox.js';
 import { SITES } from './sites.js';
 import { lift, exaggeration } from './terrain.js';
+import { photoTexture, sentOff } from './gpu.js';
 import { cityVertex, cityFragment, cityShadowVertex, cityChartVertex, cityChartFragment } from '../shaders/city.js';
 
 /**
@@ -101,31 +102,36 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       shadow: make(cityShadowVertex, 'void main() {}', { colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 }),
     };
   }
-  // Never drawn, only here to have the shaders compiled before they're needed
+  /** For blanking out footprints on a map of the ground */
+  const chartOf = (uniforms) => new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3, uniforms, vertexShader: cityChartVertex, fragmentShader: cityChartFragment, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    // Only the mark that there's ground goes; the rest is still wanted next door
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor, transparent: true,
+  });
+  // Nothing to see, only here to have the shaders ready before they're needed
+  const nothing = shape({ at: new Int16Array(6), tall: new Uint16Array(12), wall: new Uint16Array(6), look: new Uint8Array(12), index: new Uint32Array(3) });
   for (const open of [false, true]) {
-    const scrap = new THREE.Mesh();
-    scrap.userData = dress(common, open);
+    const scrap = new THREE.Mesh(nothing);
+    scrap.userData = dress({ ...common, uPhoto: { value: blank } }, open);
     scrap.visible = false;
     group.add(scrap);
   }
 
-  function furnish(tile, { at, tall, wall, look, index, lowest, peak, photo, open }, again) {
-    strip(tile);
+  function shape({ at, tall, wall, look, index }) {
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('aAt', new THREE.BufferAttribute(at, 2));
-    geometry.setAttribute('aTall', new THREE.BufferAttribute(tall, 4));
-    geometry.setAttribute('aWall', new THREE.BufferAttribute(wall, 2));
-    geometry.setAttribute('aLook', new THREE.BufferAttribute(look, 4));
-    geometry.setIndex(new THREE.BufferAttribute(index, 1));
-    let texture = null;
-    if (photo) {
-      texture = new THREE.Texture(photo);
-      texture.flipY = false;
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.anisotropy = anisotropy;
-      texture.needsUpdate = true;
-      texture.onUpdate = () => { photo.close(); texture.onUpdate = null; };
-    }
+    geometry.setAttribute('aAt', sentOff(new THREE.BufferAttribute(at, 2)));
+    geometry.setAttribute('aTall', sentOff(new THREE.BufferAttribute(tall, 4)));
+    geometry.setAttribute('aWall', sentOff(new THREE.BufferAttribute(wall, 2)));
+    geometry.setAttribute('aLook', sentOff(new THREE.BufferAttribute(look, 4)));
+    geometry.setIndex(sentOff(new THREE.BufferAttribute(index, 1)));
+    return geometry;
+  }
+
+  function furnish(tile, made, again) {
+    const { lowest, peak, photo, open } = made;
+    strip(tile);
+    const texture = photo ? photoTexture(photo, anisotropy) : null;
     const axes = frameAt(tile.dir);
     const uniforms = {
       ...common,
@@ -137,7 +143,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       uStanding: { value: again ? TALL * 10 : 1e6 }, uPlain: { value: texture ? 0.45 : 1 },
     };
     const outfit = dress(uniforms, open);
-    const mesh = new THREE.Mesh(geometry, outfit.look);
+    const mesh = new THREE.Mesh(shape(made), outfit.look);
     mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
     mesh.frustumCulled = false;
     mesh.visible = false;
@@ -206,6 +212,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   }
   return {
     group,
+    blankChart: new THREE.Mesh(nothing, chartOf({})),
     set level(value) { level = value; },
     get isSettled() { return !jobs.size && !queue.length; },
 
@@ -259,13 +266,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
       for (const tile of tiles.values()) {
         const { mesh } = tile;
         if (!mesh || spot.copy(tile.center).applyMatrix4(matrix).setY(0).length() > reach + tile.size * 0.75) continue;
-        mesh.userData.chart ??= new THREE.ShaderMaterial({
-          glslVersion: THREE.GLSL3, vertexShader: cityChartVertex, fragmentShader: cityChartFragment, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-          uniforms: { ...tile.uniforms, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uMapView: mapView, uNudge: nudge },
-          // Only the mark that there's ground goes; the rest is still wanted next door
-          blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor,
-          blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor, transparent: true,
-        });
+        mesh.userData.chart ??= chartOf({ ...tile.uniforms, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uMapView: mapView, uNudge: nudge });
         mesh.matrixWorld.copy(matrix).multiply(offset.makeTranslation(tile.center));
         const copy = new THREE.Mesh(mesh.geometry, mesh.userData.chart);
         copy.matrixAutoUpdate = copy.matrixWorldAutoUpdate = copy.frustumCulled = false;
