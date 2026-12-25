@@ -72,7 +72,8 @@ Notes
   sea skips it
 - A hollow-world ray meets air twice, near you and at the far side: `march()` runs twice, in a loop
 - Light is linear until `finalFragment`
-- `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land
+- `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land. There
+  `uAirFar` thins it again from 20 km on: the sky stays blue, and one sees the land climb behind the horizon
 - `level` (0 to 2) is how much detail to draw: chosen by timing the title at start-up, lowered if
   frames run slow, and resolution adapts within it, by the graphics card's own clock where the
   browser has one (`follow()`), else by whether frames are late (`guess()`). `?level=` and `?scale=1`

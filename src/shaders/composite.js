@@ -22,6 +22,7 @@ export const compositeFragment = /* glsl */ `
   uniform float uHasMercator;
   uniform float uStars;
   uniform float uAirDensity;
+  uniform float uAirFar;              // and what's left of that 250 km from us
   uniform float uAirAbove;            // how much of it there is overhead
 #ifndef PANORAMA
   uniform sampler2D uGAlbedo;         // sqrt of colour; a: depth of water, or glow
@@ -986,8 +987,9 @@ export const compositeFragment = /* glsl */ `
         Place g = locate(ro + rd * t);
         if (g.a > PI) continue;
         float h = max(g.h, 0.0);
-        vec3 sR = density * BETA_R * exp(-h / H_R);
-        float sM = density * BETA_M * exp(-h / H_M);
+        float thick = density * mix(1.0, uAirFar, smoothstep(20.0, 250.0, t));
+        vec3 sR = thick * BETA_R * exp(-h / H_R);
+        float sM = thick * BETA_M * exp(-h / H_M);
         vec3 ext = sR + sM * 1.1;
         float mu = dot(g.dir, uSun);
         vec3 sun = sunTransmittance(mu, h);
