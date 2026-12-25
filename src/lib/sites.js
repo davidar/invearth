@@ -170,7 +170,7 @@ function hash(i, j) {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
-function noise(x, y) {
+export function noise(x, y) {
   const i = Math.floor(x);
   const j = Math.floor(y);
   const u = smooth(x - i);

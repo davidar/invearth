@@ -124,6 +124,7 @@ Notes
   falls on a cliff in stripes
 - Heights are measured in the middle of cells, so a tile's rim is half a cell past the last of them:
   `lib/grid.js` goes on there as steeply as before. Clamp them instead and there's a step between tiles
+- `lib/retouch.js` paints over a cloud that lay on the south of Flores when it was photographed
 - Photographs have shade in them. Steep slopes that were dark that day are lightened (`shaded` in
   shaders/terrain.js), and shadows are looked up a little out from mountainsides (`rough` in
   composite.js), or the facets of the mesh would cast them on each other
@@ -189,8 +190,9 @@ Notes
   view (`view.depth`, `view.ahead()`) and what's overhead. `readings` in main.js take turns, so that
   no frame pays for them all. New names need letters that are in `public/fonts/serif.woff2`
 - `public/textures/earth_clouds*.jpg` are retouched: two storms off Mexico had flat, cut-off tops, a
-  sheet over the Lesser Antilles ended in a dead straight line, which from Flores we look along, and the
-  ice of East Antarctica was down as cloud. Only the retouched blocks were coded again (`jpegtran -drop`)
+  sheet over the Lesser Antilles ended in a dead straight line, which from Flores we look along, the
+  ice of East Antarctica was down as cloud, and a few small clouds were added east of Flores, for the way down.
+  Only the retouched blocks were coded again (`jpegtran -drop`). Mind that the map drifts: `uCloudDrift`
 - Phones start at level 0 with a smaller cloud map. Touch screens get a pad to fly with; what's
   different about them is under "Touch" in style.css. An upright screen sees more (`view.opening`)
 - A phone may take the graphics card away from a page in the background. All that was on it is lost,

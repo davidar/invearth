@@ -2,6 +2,7 @@ import { SITES, sculpt, toSite } from './sites.js';
 import { drawStreets } from './streets.js';
 import { loadVectors, readLayer } from './mvt.js';
 import { loadBitmap, unpack } from './photo.js';
+import { retouch } from './retouch.js';
 import { DEM, loadHeights } from './heights.js';
 import { FALLS, sample } from './grid.js';
 
@@ -42,7 +43,7 @@ self.onmessage = async ({ data: job }) => {
       job.water && loadVectors(job.water.url).then((tile) => (job.patch ? waterMask(tile, job.water, FINE) : waterMask(tile, wider(job.water, RIM), DEM + 2 * RIM))).catch(() => null),
     ]);
     const tile = await build(job, satellite, elevation, mapped);
-    const photo = satellite && unpack(satellite);
+    const photo = satellite && retouch(unpack(satellite), job.z, job.x, job.y);
     const buffers = new Set();
     for (const a of [photo?.data, tile.positions, tile.heights, tile.slope, tile.grid, tile.base, tile.plots]) if (a) buffers.add(a.buffer);
     self.postMessage({ id: job.id, photo, ...tile }, [...buffers]);
@@ -381,7 +382,7 @@ async function build({ z, x, y, patch, coast: around }, satellite, elevation, ma
   // ---- where the water is ----
   const spacing = (width * 1000) / n; // metres
   const water = new Uint8Array(n * n);
-  const colour = z >= 9 && satellite ? pixels(satellite, n) : null;
+  const colour = z >= 9 && satellite ? retouch({ data: pixels(satellite, n), width: n, height: n }, z, x, y).data : null;
   let share = map;    // how much of each cell is water, says the map
   if (map && !patch) share = grid.map((_, k) => map[(Math.floor(k / n) + RIM) * (n + 2 * RIM) + RIM + (k % n)]);
   const mapped = share && share.map((s) => (s > 127 ? 1 : 0));
