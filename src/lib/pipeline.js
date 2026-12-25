@@ -132,6 +132,7 @@ export function createPipeline(renderer, maps, level = 2) {
   add.blendSrc = add.blendDst = THREE.OneFactor;
   add.transparent = true;
   let adapt = true;                    // eyes start afresh after a cut
+  let adapted = 0;                     // which of the two exposures is the newest: not every frame has one, in video
 
   const exposures = [0, 1].map(() => target(1, 1, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter }));
   let buffers = null;
@@ -556,7 +557,7 @@ export function createPipeline(renderer, maps, level = 2) {
     }
 
     // Exposure
-    const [eRead, eWrite] = [exposures[frameIndex & 1], exposures[1 - (frameIndex & 1)]];
+    const eRead = exposures[adapted], eWrite = exposures[adapted = 1 - adapted];
     read(expose, buffers.downs[4]);
     expose.uniforms.uPrevious.value = eRead.texture;
     expose.uniforms.uRate.value = adapt ? 1 : 1 - Math.exp(-dt * 1.2);
