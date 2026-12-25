@@ -82,14 +82,24 @@ export const compositeFragment = /* glsl */ `
     float sheet = smoothstep(0.62, 0.80, min(map.r, map.b)) * (1.0 - step(0.985, d.y));
     amount = max(amount * sheet * smoothstep(0.15, 1.2, px),
                  smoothstep(0.895, 0.925, abs(d.y)) * max(max(water, step(0.985, d.y)), smoothstep(0.15, 1.2, px)));
-    ice *= step(1e-4, amount);
-    if (ice <= 0.0) return albedo;
     float sea = max(water, step(0.985, d.y)) * (1.0 - sheet);
+    // Round the north pole the map has the pack ice end in a line. Let it thin out
+    // over a few hundred km
+    float high = sea * smoothstep(0.955, 0.978, d.y);
+    float pack = high > 0.0 ? smoothstep(0.10, 0.62, dot(textureLod(uMarble, equirectUv(d), 5.0).rb, vec2(0.5))) : 0.0;
+    if (amount <= 0.0 || max(ice, pack) <= 0.0) return albedo;
     vec3 q = d * R;
     vec4 broad = textureLod(uNoise, q / 1900.0, log2(max(px * 128.0 / 1900.0, 1.0)));
     vec4 fine = textureLod(uNoise, q / 260.0 + broad.a * 0.3, log2(max(px * 128.0 / 260.0, 1.0)));
     float n = (broad.a - 0.5) * 0.9 + (broad.g - 0.5) * 0.8 + (fine.g - 0.5) * 0.5;
     ice = smoothstep(0.25, 0.75, ice + n * mix(0.3, 1.0, sea) * (1.0 - abs(2.0 * ice - 1.0)));
+    if (high > 0.0) {
+      vec4 mid = textureLod(uNoise, q / 640.0 + broad.a * 0.4, log2(max(px * 128.0 / 640.0, 1.0)));
+      float floes = pack * 1.5 + (broad.a - 0.5) * 1.1 + (mid.g - 0.5) * 0.9 + (fine.g - 0.5) * 0.9;
+      ice = mix(ice, smoothstep(0.52, 0.70, floes) * smoothstep(0.0, 0.1, pack), high);
+      albedo = mix(albedo, vec3(0.010, 0.022, 0.048), high * amount);
+      water = mix(water, 1.0, high * amount);
+    }
     // Floes: cells with dark water between, more of it towards the edge
     float gaps = max(1.0 - smoothstep(0.30, 0.46, broad.g), 0.7 * (1.0 - smoothstep(0.26, 0.44, fine.g)));
     vec3 snow = vec3(0.80, 0.84, 0.88) * mix(1.0, 0.88 + 0.5 * n, 0.4 + 0.6 * sea) * mix(1.0, clamp(map.r / 0.86, 0.6, 1.0), 0.5);
