@@ -93,7 +93,8 @@ function bush(sprays, twigs, close) {
     const middle = new THREE.Vector3(Math.cos(a) * reach, 0.60 * Math.sqrt(1 - reach * reach) + 0.07 * Math.sin(i * 5.3), Math.sin(a) * reach);
     const size = 0.34 * (1.08 - 0.3 * f) * (1 + 0.18 * Math.sin(i * 11.7));
     const tone = (i * 0.618) % 1;
-    heart(out, sphere, middle, size * (close ? 0.60 : 0.74), 0.86, i, tone * 0.4 - 1.2);
+    // Well inside its twigs, and no darker than leaves in shade: where it shows it mustn't look like a hole
+    heart(out, sphere, middle, size * (close ? 0.54 : 0.58), 0.86, i, tone * 0.4 - 0.75);
     for (let j = 0; j < twigs; j++) {
       // All over the ball, though few underneath
       const seed = i * 71 + j;

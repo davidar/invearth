@@ -553,6 +553,7 @@ async function init() {
   const least = () => (window.devicePixelRatio < 1.5 ? 0.6 : 0.5);
   const recent = [];     // how long the last frames took,
   const drawing = [];    // and the graphics card's part in it
+  let since = 0;         // our last look, ms
   let pace = 1000 / 30;  // the best this screen and browser can do
   let late = 0;          // for how many looks in a row we've been late,
   let slow = 0;          // or as coarse as we go, and still too slow,
@@ -562,14 +563,16 @@ async function init() {
     if (!adaptive || document.hidden || jump?.dark || ms > 250) return;
     drawing.push(...told);
     recent.push(Math.min(ms, 50));
-    const mean = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0) / n;
-    if (recent.length > 3) pace = clamp(mean(4), 1000 / 60, pace);
+    since += ms;
+    const sum = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0);
+    if (recent.length > 3) pace = clamp(sum(4) / 4, 1000 / 60, pace);
     // A small card also takes long to put the page together, so leave it more of each frame for that
     const share = level < 2 ? 0.66 : 0.86;
     if (drawing.length >= 12) follow(drawing.sort((a, b) => a - b)[drawing.length >> 1] / (pace * share));
-    if (recent.length < 40) return;
-    const took = mean(40);
-    recent.length = 0;
+    // A look takes two thirds of a second, not so many frames: whoever is slowest needs help soonest
+    if (since < 660 || recent.length < 5) return;
+    const took = sum(Infinity) / recent.length;
+    recent.length = since = 0;
     if (mode === 'intro') return; // the title is busy loading the film
     late = took > pace * 1.12 ? late + 1 : 0;
     if (late > 15) coarsen();
@@ -606,10 +609,12 @@ async function init() {
       raised = false;
       calm = 0;
       if (before && took > before.took * 0.95) {
-        // It's the processor that's late, not the graphics: we may as well see clearly
+        // It's the processor that's late, not the graphics: we may as well see clearly.
+        // Only less detail would help, if this goes on
         setQuality(before.quality);
         before = null;
         rest = 8;
+        late += 5;
       } else if (quality <= least()) coarsen();
       else if (rest > 0) rest--;
       else if (late > 1) { // once is an accident

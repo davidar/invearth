@@ -1224,10 +1224,10 @@ export const compositeFragment = /* glsl */ `
 #endif
     float back = min(cloud.a < 0.5 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA
+    back = note(back, mirrors && cloud.a > 0.5);
     // Birds are gone before the temporal filter could learn their shape: a
     // negative distance tells it not to try
     if (n.w > 4.5 && tEnd > 0.0 && !(sea.w > 0.0 && sea.w <= tEnd)) back = -back;
-    else back = note(back, mirrors && cloud.a > 0.5);
 #endif
     outColor = vec4(min(max(color, 0.0), 6.0e3), back);
   }
