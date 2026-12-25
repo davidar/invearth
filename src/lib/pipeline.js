@@ -91,7 +91,7 @@ export function createPipeline(renderer, maps, level = 2) {
   const everywhere = {
     ...shared,
     uMercator: u(maps.mercator ?? maps.marble), uMarble: u(maps.marble), uNightMap: u(maps.night),
-    uHasMercator: u(maps.mercator ? 1 : 0), uAirSteps: u(airSteps),
+    uHasMercator: u(maps.mercator ? 1 : 0), uAirSteps: u(airSteps), uOne: u(1),
   };
   const sky = target(...SKY_SIZE, {
     generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,

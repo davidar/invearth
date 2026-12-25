@@ -89,11 +89,15 @@ export const worldChunk = /* glsl */ `
   float noise3(vec3 p) {
     vec3 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x),
-          mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
-      mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x),
-          mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z);
+    // hash13() of all eight corners, four at a time
+    vec4 x = fract((i.x + vec4(0, 1, 0, 1)) * 0.1031), y = fract((i.y + vec4(0, 0, 1, 1)) * 0.1031), h[2];
+    for (int k = 0; k < 2; k++) {
+      float z = fract((i.z + float(k)) * 0.1031);
+      vec4 d = x * (z + 31.32) + y * (y + 31.32) + z * (x + 31.32);
+      h[k] = fract((x + y + 2.0 * d) * (z + d));
+    }
+    vec4 c = mix(h[0], h[1], f.z);
+    return mix(mix(c.x, c.y, f.x), mix(c.z, c.w, f.x), f.y);
   }
 `;
 

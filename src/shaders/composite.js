@@ -50,6 +50,8 @@ export const compositeFragment = /* glsl */ `
   uniform float uAurora;              // whether it could be above the horizon
 #endif
   uniform int uAirSteps;
+  uniform int uOne;                   // 1. Loops up to so many times uOne can't be unrolled: written out in full,
+                                      // some graphics cards would take ten seconds to compile them
   out vec4 outColor;                  // rgb light, a distance for reprojection
 
   // ---- maps ----
@@ -198,7 +200,7 @@ export const compositeFragment = /* glsl */ `
     cloudPixel = px;
     float mu = max(dot(g.dir, uSun), 0.12);
     float d = 0.0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 * uOne; i++) {
       float h = mix(4.6, 6.4, float(i));
       if (h < g.h) continue;
       vec3 q = g.dir * R + uSun * ((h - g.h) / mu);
@@ -255,7 +257,7 @@ export const compositeFragment = /* glsl */ `
     float a = dither() * 6.2832, s = 0.0;
     vec2 corner = vec2(float(i & 1), float(i >> 1)) * 0.5;
     vec2 px = spread / vec2(textureSize(uShadowMap, 0));
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 4 * uOne; k++) {
       float an = a + float(k) * 1.5708, r = 0.5 + 0.5 * float(k);
       s += texture(uShadowMap, vec3(corner + c.xy * 0.5 + vec2(cos(an), sin(an)) * r * px, c.z));
     }
@@ -263,7 +265,7 @@ export const compositeFragment = /* glsl */ `
   }
   float castShadow(vec3 p, vec3 n) {
     if (uShadowOn < 0.5) return 1.0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 * uOne; i++) {
       vec3 c = (uShadowMat[i] * vec4(p + n * uShadowBias[i], 1.0)).xyz;
       vec3 e = abs(c - 0.5);
       float edge = max(e.x, e.y);
@@ -284,7 +286,7 @@ export const compositeFragment = /* glsl */ `
   // Light falling on a surface
   vec3 lampLight(vec3 p, vec3 n) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 7 * uOne; i++) {
       vec4 b = uBeam[i];
       if (b.w <= 0.0) continue;
       vec3 v = p - uLamp[i < 3 ? 0 : 1].xyz;
@@ -293,7 +295,7 @@ export const compositeFragment = /* glsl */ `
       float r = s * BEAM_WIDTH + LENS, m2 = dot(v, v) - s * s;
       sum += LAMP * b.w * 1.6e-3 / (r * r + 2e-5) * exp(-m2 / (r * r)) * exp(-s / 30.0) * (0.15 + 0.85 * max(-dot(n, b.xyz), 0.0));
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 * uOne; i++) {
       // Spill, below and around the lantern
       float dark = i == 0 ? uBeam[0].w : uBeam[3].w;
       if (dark <= 0.0) continue;
@@ -307,7 +309,7 @@ export const compositeFragment = /* glsl */ `
   // Drops of spray adrift in a beam close by: at is where we look, from the lamp
   float spray(vec3 at, vec3 rd, float t, float pixel) {
     float sum = 0.0;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 4 * uOne; k++) {
       const float CELL = 0.00034;
       vec3 q = at + rd * (float(k) - 1.5) * 0.00042 - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime;
       vec3 c = floor(q / CELL);
@@ -324,7 +326,7 @@ export const compositeFragment = /* glsl */ `
   // Light scattered towards us out of the beams, by damp sea air
   vec3 beamGlow(vec3 ro, vec3 rd, float tEnd, float pixel) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 7 * uOne; i++) {
       vec4 b = uBeam[i];
       if (b.w <= 0.0) continue;
       vec3 o = ro - uLamp[i < 3 ? 0 : 1].xyz;
@@ -373,7 +375,7 @@ export const compositeFragment = /* glsl */ `
   // The lantern itself, blazing when a beam comes round
   vec3 lampGlare(vec3 ro, vec3 rd, float tEnd, float pixel) {
     vec3 sum = vec3(0.0);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 * uOne; i++) {
       if (uLamp[i].w <= 0.0) continue;
       vec3 v = uLamp[i].xyz - ro;
       float d = length(v);
@@ -412,7 +414,7 @@ export const compositeFragment = /* glsl */ `
 
   Waves waves(vec2 g, vec2 dA, vec2 dB) {
     Waves w = Waves(vec2(0.0), 0.0, 0.0);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 * uOne; i++) {
       float s = WAVE_SCALE[i];
       vec4 v = textureGrad(uWaveSlope, vec3(uWaveShift[i] + g * s, float(i)), dA * s, dB * s);
       w.slope += v.xy;
@@ -449,7 +451,7 @@ export const compositeFragment = /* glsl */ `
   // that, a lane where the waves lie down (y)
   vec2 wakes(vec2 at) {
     float foam = 0.0, slick = 0.0;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 5 * uOne; i++) {
       vec2 d = at - (uGround.xy + uShip[i].xy);
       vec2 size = uShipSize[i];
       float back = -dot(d, uShip[i].zw), side = abs(d.x * uShip[i].w - d.y * uShip[i].z);
@@ -466,15 +468,12 @@ export const compositeFragment = /* glsl */ `
     return min(vec2(foam, slick), 1.0);
   }
 
-  vec3 cityLights(Place g, vec3 albedo, float px, float street);
-
   // What stands by the water shows in it, upside down: follow the reflected ray
-  // through the picture until it passes behind something. a: whether it did
-  vec4 reflection(vec3 p, vec3 r, float t, float pixel) {
+  // through the picture until it passes behind something. xy: where, z: how surely
+  vec3 reflection(vec3 p, vec3 r, float t) {
     vec3 ro = vec3(0.0, uAlt, 0.0);
     float s = max(t * 0.008, 0.003) * (0.6 + 0.8 * dither()), before = t;
-    for (int i = 0; i < 24; i++) {
-      if (i >= uMirror) break;
+    for (int i = 0; i < uMirror; i++) {
       vec3 q = p + r * s;
       vec3 c = (q - ro) * uCamRot;
       if (c.z > -1e-5) break;
@@ -486,28 +485,21 @@ export const compositeFragment = /* glsl */ `
       ivec2 at = ivec2(uv * uResolution);
       float far = length(q - ro), d = texelFetch(uGDist, at, 0).r;
       if (d > 0.0 && d < far && d > before - s * 0.1) {
-        vec4 surface = texelFetch(uGNormal, at, 0);
-        if (surface.w < 0.011 || surface.w > 1.5) {
-          vec4 a = texelFetch(uGAlbedo, at, 0);
-          vec3 albedo = a.rgb * a.rgb;
-          Place g = locate(ro + viewRay(uv) * d);
-          float mu = dot(g.dir, uSun);
-          vec3 color = albedo * (SUN * sunTransmittance(mu, g.h) * max(dot(surface.xyz, uSun), 0.0) / PI * 0.8 + skyLight(g, g.up, 5.0, 1.0) * 0.7);
-          if (surface.w > 1.5) color += albedo * a.a * 24.0;
-          else if (mu < 0.10) color += cityLights(g, albedo, max(d * pixel * 2.0, 0.002), a.a) * (1.0 - smoothstep(-0.06, 0.10, mu));
-          return vec4(color, smoothstep(0.0, 0.06, rim) * smoothstep(0.12, 0.02, beyond));
-        }
+        float kind = texelFetch(uGNormal, at, 0).w;
+        if (kind < 0.011 || kind > 1.5) return vec3(uv, smoothstep(0.0, 0.06, rim) * smoothstep(0.12, 0.02, beyond));
       }
       before = far;
       s *= uMirror > 20 ? 1.38 : uMirror > 10 ? 1.72 : 2.3;
     }
-    return vec4(0.0);
+    return vec3(0.0);
   }
 
   const vec3 OTWAY = vec3(-0.62606, -0.62738, -0.46307), ALBERNAZ = vec3(0.65958, 0.63635, 0.40002);
-  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, Place g, vec3 rd, vec3 p, float t, float pixel) {
+  // direct: the sun's light, lamps: the lighthouses'. mirror: where in the picture it
+  // reflects something, and how much of that is to be added
+  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, vec3 direct, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float pixel, out vec3 mirror) {
+    mirror = vec3(0.0);
     float mu = dot(g.dir, uSun);
-    float day = dayAmount(mu);
     vec3 L = toLocal(g, uSun);
     vec2 az = vec2(g.B.z, -g.B.x);
     vec2 arc = az * g.a * R;
@@ -524,7 +516,7 @@ export const compositeFragment = /* glsl */ `
     float px = t * pixel / sqrt(graze);
     // Cat's paws: wind is never even, and from high up that's all you see
     float gust = 0.5;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 * uOne; i++) {
       float size = i == 0 ? 9.7 : i == 1 ? 83.0 : 1400.0;
       gust += (textureLod(uNoise, vec3(at.x, uTime * 0.02, at.y) / size, 0.0).a - 0.5) * 0.9 * (1.0 - smoothstep(0.02, 0.09, px / size));
     }
@@ -552,11 +544,6 @@ export const compositeFragment = /* glsl */ `
     float nv = dot(n, v);
     if (nv < 0.03) { n = normalize(n + v * (0.03 - nv)); nv = 0.03; }
 
-    vec3 direct = SUN * sunTransmittance(mu, 0.0);
-    if (direct.r > 1e-4) {
-      direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, day));
-      if (t < 400.0) direct *= castShadow(p + g.up * 0.0004, g.up);
-    }
     float near = 1.0 - smoothstep(60.0, 260.0, t);
     vec3 dome = skyLight(g, g.up, 5.0, near);
 
@@ -575,8 +562,10 @@ export const compositeFragment = /* glsl */ `
       vec3 m = reflect(rd, normalize(n + ex * tilt.x + ez * tilt.y));
       // Those that would look down meet another wave, and bounce up again
       m -= g.up * 2.0 * min(dot(m, g.up), 0.0);
-      vec4 seen = reflection(p, m, t, pixel);
-      mirrored = mix(mirrored, min(seen.rgb, vec3(12.0)), seen.a * (1.0 - smoothstep(18.0, 30.0, t)));
+      mirror = reflection(p, m, t);
+      mirror.z *= 1.0 - smoothstep(18.0, 30.0, t);
+      mirrored *= 1.0 - mirror.z;
+      mirror.z *= fres;
     }
 
     // Glitter: how likely is a wave to be tilted just so
@@ -624,7 +613,6 @@ export const compositeFragment = /* glsl */ `
     float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
     color += direct * vec3(0.004, 0.050, 0.042) * thin * calm;
     color = mix(color, mirrored, fres) + glitter;
-    vec3 lamps = lampLight(p, g.up);
     color += lamps * (body + 0.06);
 
     // White water: crests that have broken, and surf wherever the photograph has it
@@ -647,6 +635,7 @@ export const compositeFragment = /* glsl */ `
       vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g)));
       vec3 foam = white / PI * direct * max(dot(normalize(n + g.up), L), 0.0) + white * dome;
       color = mix(color, foam + white / PI * lamps, cover);
+      mirror.z *= 1.0 - cover;
     }
     return color;
   }
@@ -682,7 +671,7 @@ export const compositeFragment = /* glsl */ `
     // The map is a blur up close: gather its light into towns and districts
     if (px < 6.0) {
       float n = 0.0, size = 170.0;
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < 4 * uOne; i++) {
         n += (textureLod(uNoise, q / size, log2(max(px * 128.0 / size, 1.0))).g - 0.45) * (1.0 - smoothstep(0.02, 0.12, px / size * 2.0));
         size *= 0.31;
       }
@@ -699,7 +688,7 @@ export const compositeFragment = /* glsl */ `
       float village = smoothstep(0.40, 0.66, noise3(q / 2.1) * 0.65 + noise3(q / 0.8) * 0.35) * 1.9;
       float many = clamp(l * 3.0 + 0.12 * smoothstep(0.006, 0.05, l), 0.0, 0.85) * mix(village, 1.0, smoothstep(0.12, 0.6, l));
       float pts = 0.0, size = 0.5;
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < 3 * uOne; i++) {
         vec3 c = floor(q / size), f = fract(q / size) - 0.5;
         float r = hash13(c + float(i) * 19.0);
         vec3 o = (vec3(hash13(c + 7.0), hash13(c + 13.0), hash13(c + 29.0)) - 0.5) * 0.6;
@@ -721,8 +710,7 @@ export const compositeFragment = /* glsl */ `
     if (uAround < 1 || reach < 2.0) return 1.0;
     vec3 ro = vec3(0.0, uAlt, 0.0);
     float j = dither(), a = 6.2832 * fract(j * 7.13), hidden = 0.0;
-    for (int i = 0; i < 20; i++) {
-      if (i >= uAround) break;
+    for (int i = 0; i < uAround; i++) {
       a += 2.39996;
       ivec2 at = ivec2(gl_FragCoord.xy + vec2(cos(a), sin(a)) * reach * (float(i) + j) / float(uAround));
       if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, ivec2(uResolution)))) continue;
@@ -735,19 +723,14 @@ export const compositeFragment = /* glsl */ `
     return clamp(1.0 - 3.2 * hidden / float(uAround), 0.12, 1.0);
   }
 
-  vec3 shadeGround(vec3 albedo, vec4 surface, float glow, float street, Place g, vec3 rd, vec3 p, float t, float px) {
+  vec3 shadeGround(vec3 albedo, vec4 surface, float glow, float street, vec3 direct, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float px, out vec3 mirror) {
+    mirror = vec3(0.0);
     vec3 nE = normalize(surface.xyz);
     float mu = dot(g.dir, uSun);
-    float day = dayAmount(mu);
     vec3 L = toLocal(g, uSun);
     vec3 n = toLocal(g, nE);
     float birds = step(4.5, surface.w), glass = step(3.5, surface.w) - birds, leaves = step(2.5, surface.w) - glass - birds;
 
-    vec3 direct = SUN * sunTransmittance(mu, g.h);
-    if (direct.r > 1e-4) {
-      direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, day));
-      if (t < 400.0) direct *= castShadow(p, n);
-    }
     vec3 lit = vec3(max(dot(nE, uSun), 0.0));
     // Leaves let some light through, which turns it yellow-green
     if (leaves > 0.5) lit = lit * 0.75 + vec3(0.72, 1.30, 0.40) * (0.17 * max(0.35 + dot(nE, uSun), 0.0) + 0.70 * pow(max(dot(rd, L), 0.0), 3.0));
@@ -776,15 +759,30 @@ export const compositeFragment = /* glsl */ `
         vec3 town = 0.17 * (direct * max(mu, 0.0) / PI * 0.7 + skyLight(g, g.up, 5.0, near));
         mirrored = mix(town, mirrored, smoothstep(-0.05, 0.40, dot(r, g.up)));
         if (uMirror > 0 && t < 5.0) {
-          vec4 seen = reflection(p + n * 0.0004, r, t, 2.0 * uTan.y / uResolution.y);
-          mirrored = mix(mirrored, min(seen.rgb, vec3(12.0)), seen.a);
+          mirror = reflection(p + n * 0.0004, r, t);
+          mirrored *= 1.0 - mirror.z;
+          mirror.z *= f;
         }
       }
       color = color * 0.5 + mirrored * f + direct * f * 30.0 * pow(max(dot(n, h), 0.0), 700.0);
     }
-    color += albedo * glow + albedo / PI * lampLight(p, n);
+    color += albedo * glow + albedo / PI * lamps;
     color += cityLights(g, albedo, px, street) * (1.0 - smoothstep(-0.06, 0.10, mu)) * step(surface.w, 1.5);
     return color;
+  }
+
+  // What's at some point of the picture, roughly lit: for reflections
+  vec3 glimpse(vec2 uv, float pixel) {
+    ivec2 at = ivec2(uv * uResolution);
+    float d = texelFetch(uGDist, at, 0).r;
+    vec4 surface = texelFetch(uGNormal, at, 0), a = texelFetch(uGAlbedo, at, 0);
+    vec3 albedo = a.rgb * a.rgb;
+    Place g = locate(vec3(0.0, uAlt, 0.0) + viewRay(uv) * d);
+    float mu = dot(g.dir, uSun);
+    vec3 color = albedo * (SUN * sunTransmittance(mu, g.h) * max(dot(surface.xyz, uSun), 0.0) / PI * 0.8 + skyLight(g, g.up, 5.0, 1.0) * 0.7);
+    if (surface.w > 1.5) color += albedo * a.a * 24.0;
+    else if (mu < 0.10) color += cityLights(g, albedo, max(d * pixel * 2.0, 0.002), a.a) * (1.0 - smoothstep(-0.06, 0.10, mu));
+    return min(color, 12.0);
   }
 #endif
 
@@ -794,11 +792,11 @@ export const compositeFragment = /* glsl */ `
     const vec3 POLE = vec3(0.0531, 0.9863, 0.1562);   // geomagnetic north
     vec3 sum = vec3(0.0);
     float j = dither();
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 6 * uOne; i++) {
       float f = (float(i) + j) / 6.0;
       float h = 95.0 + 190.0 * f * f;
       vec2 r = shell(rd.y, uAlt, h);
-      for (int s = 0; s < 2; s++) {
+      for (int s = 0; s < 2 * uOne; s++) {
         float t = s == 0 ? r.x : r.y;
         if (t <= 0.0 || t > tEnd) continue;
         Place g = locate(vec3(0.0, uAlt, 0.0) + rd * t);
@@ -832,7 +830,7 @@ export const compositeFragment = /* glsl */ `
 
   vec3 stars(vec3 rdE) {
     vec3 col = vec3(0.0);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 * uOne; i++) {
       float k = i == 0 ? 130.0 : 260.0;
       vec3 q = rdE * k, c = floor(q);
       float r = hash13(c + 3.0);
@@ -857,7 +855,7 @@ export const compositeFragment = /* glsl */ `
     if (t <= 0.0 || t > min(tEnd, 420.0)) return vec4(0.0);
     Place g = locate(vec3(0.0, uAlt, 0.0) + rd * t);
     float a = 0.0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 * uOne; i++) {
       float off = asin(clamp(dot(g.dir, uTrail[i].xyz), -1.0, 1.0)) * R;
       if (abs(off) > 4.0) continue;
       vec3 from = uTrailFrom[i].xyz;
@@ -935,29 +933,6 @@ export const compositeFragment = /* glsl */ `
     color = cLight + cTrans * cloud.rgb + cloud.a * (light - cLight + trans * color);
   }
 
-  vec3 globe(vec3 rd, Place g, vec3 p, float t, float pixel) {
-    vec3 ro = vec3(0.0, uAlt, 0.0);
-#ifdef PANORAMA
-    vec3 albedo = textureLod(uMarble, equirectUv(g.dir), 3.0).rgb;
-    float mu = dot(g.dir, uSun);
-    return albedo * (SUN / PI * sunTransmittance(mu, 0.0) * max(mu, 0.0) + farSky(mu));
-#else
-    vec3 rx = viewRay(vUv + vec2(1.0 / uResolution.x, 0.0));
-    vec3 ry = viewRay(vUv + vec2(0.0, 1.0 / uResolution.y));
-    float tx = firstHit(shell(rx.y, uAlt, 0.0)), ty = firstHit(shell(ry.y, uAlt, 0.0));
-    vec3 dx = tx < FAR ? locate(ro + rx * tx).dir : g.dir;
-    vec3 dy = ty < FAR ? locate(ro + ry * ty).dir : g.dir;
-    vec3 albedo = globeAlbedo(g.dir, dx, dy);
-    float water = seaMask(albedo);
-    float px = t * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
-    albedo = polar(albedo, water, g.dir, px);
-    vec3 color = vec3(0.0);
-    if (water < 0.99) color = shadeGround(albedo, vec4(g.dir, 0.0), 0.0, 0.0, g, rd, p, t, px);
-    if (water > 0.01) color = mix(color, shadeSea(albedo, 18.0, vec2(0.0), 0.0, g, rd, p, t, pixel), water);
-    return color;
-#endif
-  }
-
   void main() {
 #ifdef PANORAMA
     vec3 rd = skyRay(vUv);
@@ -975,6 +950,12 @@ export const compositeFragment = /* glsl */ `
     bool hit = false;
 
 #ifndef PANORAMA
+    // First find out what's here: land, water, or both. Only then draw it, each in one place
+    // for all cases, or it takes much longer to compile
+    float water = 0.0, tLand = 0.0, depth = 18.0, glow = 0.0, street = 0.0;
+    vec3 photo = vec3(0.0);
+    vec4 surface = vec4(0.0), swell = vec4(0.0);
+    bool wading = false, icy = false;
     vec4 a = texelFetch(uGAlbedo, ip, 0);
     vec4 n = texelFetch(uGNormal, ip, 0);
     vec4 sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0) : vec4(0.0);
@@ -983,26 +964,28 @@ export const compositeFragment = /* glsl */ `
     bool wet = ground && n.w <= 1.0 && n.w > 0.01;
     // Is there sea in front of whatever solid thing is there?
     if (sea.w > 0.0 && (!ground || sea.w < tEnd)) {
-      Place g = locate(ro + rd * sea.w);
-      float depth = !ground ? 18.0 : wet ? a.a * 18.0 : 0.0;
-      vec3 water = shadeSea(wet || !ground ? (ground ? albedo : vec3(0.0)) : vec3(0.02, 0.10, 0.10), depth, sea.xy, sea.z,
-                            g, rd, ro + rd * sea.w, sea.w, pixel);
-      if (ground && !wet) {
-        // Wading: the shore shows through the first metre or so
-        Place s = locate(ro + rd * tEnd);
-        float px = tEnd * pixel / sqrt(max(abs(dot(rd, s.up)), 0.03));
-        vec3 bed = shadeGround(albedo * 0.5, n, 0.0, 0.0, s, rd, ro + rd * tEnd, tEnd, px);
-        water = mix(bed, water, 1.0 - exp(-(tEnd - sea.w) * 1000.0 * 0.9 - 0.12));
-      }
-      color = water;
-      tEnd = sea.w;
       hit = true;
+      swell = sea;
+      depth = !ground ? 18.0 : wet ? a.a * 18.0 : 0.0;
+      photo = wet || !ground ? (ground ? albedo : vec3(0.0)) : vec3(0.02, 0.10, 0.10);
+      water = 1.0;
+      wading = ground && !wet;
+      if (wading) {
+        // The shore shows through the first metre or so
+        tLand = tEnd;
+        surface = n;
+        water = 1.0 - exp(-(tEnd - sea.w) * 1000.0 * 0.9 - 0.12);
+      }
+      tEnd = sea.w;
     } else if (ground) {
-      vec3 p = ro + rd * tEnd;
-      Place g = locate(p);
+      hit = true;
+      surface = n;
+      Place g = locate(ro + rd * tEnd);
       float px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
-      float depth = abs(a.a * 255.0 - 254.0) < 0.5 ? -1.0 : a.a * 18.0, glow = 0.0, water = n.w;
+      depth = abs(a.a * 255.0 - 254.0) < 0.5 ? -1.0 : a.a * 18.0;
+      water = n.w;
       if (n.w > 1.5) { glow = a.a * 24.0; water = 0.0; }
+      street = n.w < 0.011 ? a.a : -1.0;
       // Ease into the globe's imagery so the edge of the terrain doesn't show
       float edge = smoothstep(1300.0, 2200.0, tEnd);
       if (edge > 0.0) {
@@ -1014,25 +997,63 @@ export const compositeFragment = /* glsl */ `
         water = mix(water, seaMask(far), edge);
         depth = mix(depth, 18.0, edge);
       }
-      if (n.w < 1.5) albedo = polar(albedo, water, g.dir, px);
-      if (water < 0.99) color = shadeGround(albedo, n, glow, n.w < 0.011 ? a.a : -1.0, g, rd, p, tEnd, px);
-      if (water > 0.01) color = mix(color, shadeSea(albedo, depth, vec2(0.0), 0.0, g, rd, p, tEnd, pixel), water);
-      hit = true;
+      icy = n.w < 1.5;
+      photo = albedo;
     }
 #endif
     if (!hit) {
+      // No terrain out there: the whole ball
       tEnd = firstHit(shell(rd.y, uAlt, 0.0));
       if (tEnd < FAR) {
-        vec3 p = ro + rd * tEnd;
-        Place g = locate(p);
+        Place g = locate(ro + rd * tEnd);
         hit = g.a <= PI * 1.00001;
-        if (hit) color = globe(rd, g, p, tEnd, pixel);
+#ifdef PANORAMA
+        float mu = dot(g.dir, uSun);
+        if (hit) color = textureLod(uMarble, equirectUv(g.dir), 3.0).rgb * (SUN / PI * sunTransmittance(mu, 0.0) * max(mu, 0.0) + farSky(mu));
+#else
+        if (hit) {
+          vec3 rx = viewRay(vUv + vec2(1.0 / uResolution.x, 0.0));
+          vec3 ry = viewRay(vUv + vec2(0.0, 1.0 / uResolution.y));
+          float tx = firstHit(shell(rx.y, uAlt, 0.0)), ty = firstHit(shell(ry.y, uAlt, 0.0));
+          vec3 dx = tx < FAR ? locate(ro + rx * tx).dir : g.dir;
+          vec3 dy = ty < FAR ? locate(ro + ry * ty).dir : g.dir;
+          photo = albedo = globeAlbedo(g.dir, dx, dy);
+          water = seaMask(albedo);
+          surface = vec4(g.dir, 0.0);
+          icy = true;
+        }
+#endif
       }
       if (!hit) tEnd = FAR;
     }
 
 #ifndef PANORAMA
-    if (!hit) color = stars(uFrame * rd) + sunDisc(rd, Lcam);
+    if (hit) {
+      // The light that falls on it, sea or land
+      vec3 p = ro + rd * tEnd;
+      Place g = locate(p);
+      bool afloat = wading || water > 0.5;
+      float mu = dot(g.dir, uSun), px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
+      vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h);
+      if (direct.r > 1e-4) {
+        direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, dayAmount(mu)));
+        if (tEnd < 400.0) direct *= castShadow(afloat ? p + g.up * 0.0004 : p, up);
+      }
+      vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
+      if (icy) photo = albedo = polar(albedo, water, g.dir, px);
+      if (water > 0.01) color = shadeSea(photo, depth, swell.xy, swell.z, direct, lamps, g, rd, p, tEnd, pixel, mirror);
+      if (water < 0.99) {
+        if (wading) {
+          p = ro + rd * tLand;
+          g = locate(p);
+          albedo *= 0.5;
+        } else tLand = tEnd;
+        float share = water > 0.01 ? water : 0.0;
+        color = mix(shadeGround(albedo, surface, glow, street, direct, lamps, g, rd, p, tLand, px, glint), color, share);
+        mirror = mirror.z * share > 0.0 ? vec3(mirror.xy, mirror.z * share) : vec3(glint.xy, glint.z * (1.0 - share));
+      }
+      if (mirror.z > 0.0) color += glimpse(mirror.xy, pixel) * mirror.z;
+    } else color = stars(uFrame * rd) + sunDisc(rd, Lcam);
 #endif
 
     // Where the ray is in air: k > 0 leaves a void between the roots, k < 0
@@ -1047,7 +1068,7 @@ export const compositeFragment = /* glsl */ `
 
     float cd[2] = float[2](deck.y, deck.x);
     vec4 flatCloud[2];
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2 * uOne; i++) {
       flatCloud[i] = vec4(0.0);
       float t = cd[i];
       if (t <= 0.0 || t >= tEnd) continue;
@@ -1079,7 +1100,7 @@ export const compositeFragment = /* glsl */ `
       bool open = tEnd > cloudDist;
       float sum = 0.0;
       vec4 all = vec4(0.0);
-      for (int i = 0; i < 9; i++) {
+      for (int i = 0; i < 9 * uOne; i++) {
         ivec2 q = clamp(ivec2(at) + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), ivec2(size) - 1);
         float d = textureLod(uGDist, (vec2(q) + 0.5) / size, 0.0).r;
         if ((d <= 0.0 || d < NEAR || d > cloudDist) != open) continue;
@@ -1098,30 +1119,34 @@ export const compositeFragment = /* glsl */ `
     vec4 trail = vec4(0.0);
 #endif
     color = mix(color, flatCloud[0].rgb, flatCloud[0].a);
-    if (crossesVoid) {
-      Place gFar = locate(ro + rd * air.y);
-      if (gFar.a < PI) march(rd, air.y, tEnd, -1.0, false, FAR, CLEAR, color);
+    // The air: at the far side of the void first, if we look across it, and then near us
+    for (int i = crossesVoid ? 0 : 1; i < 2 * uOne; i++) {
+      float t0 = 0.0, t1 = tEnd, warp = -1.0;
+      if (i == 0) {
+        t0 = air.y;
+        if (locate(ro + rd * t0).a >= PI) continue;
+      } else {
 #ifndef PANORAMA
-      // The sun hangs in the hollow, in front of the far side
-      if (hit) color += sunDisc(rd, Lcam) * smoothstep(500.0, 2200.0, tEnd) * dayAmount(Lcam.y);
+        // The sun hangs in the hollow, in front of the far side
+        if (crossesVoid && hit) color += sunDisc(rd, Lcam) * smoothstep(500.0, 2200.0, tEnd) * dayAmount(Lcam.y);
 #endif
-      color += lights;
-      color = mix(color, trail.rgb, trail.a);
-      color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
-      march(rd, 0.0, max(air.x, 0.0), 1.0, true, cloudDist, cloud, color);
-    } else {
-      color += lights;
-      color = mix(color, trail.rgb, trail.a);
-      color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
-      float t0 = 0.0, t1 = tEnd;
-      if (uK < 0.0) {
-        t0 = max(air.x, 0.0);
-        t1 = min(tEnd, max(air.y, 0.0));
-      } else if (!hit && air.x > 0.0) {
-        t1 = air.x;
+        color += lights;
+        color = mix(color, trail.rgb, trail.a);
+        color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
+        if (crossesVoid) {
+          t1 = max(air.x, 0.0);
+          warp = 1.0;
+        } else {
+          if (uK < 0.0) {
+            t0 = max(air.x, 0.0);
+            t1 = min(tEnd, max(air.y, 0.0));
+          } else if (!hit && air.x > 0.0) {
+            t1 = air.x;
+          }
+          warp = uAlt < AIR_TOP && !hit ? 1.0 : 0.0;
+        }
       }
-      float warp = uAlt < AIR_TOP && !hit ? 1.0 : 0.0;
-      march(rd, t0, t1, warp, true, cloudDist, cloud, color);
+      march(rd, t0, t1, warp, i > 0, i > 0 ? cloudDist : FAR, i > 0 ? cloud : CLEAR, color);
     }
 
 #ifndef PANORAMA
