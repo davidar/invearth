@@ -41,16 +41,26 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 8. Temporal filter. While the world is whole (bend -1 or 1) it rolls rigidly, so reprojection is
    one matrix computed in doubles; flat, half open or bending it goes through `locate()`. A frame's
    colour at the middle of a pixel is gathered from the nine samples around it: one sample alone is
-   all or nothing at an edge, and edges shimmer. Reflections in the sea are one random ray per pixel
-   and frame: past the nearest waves it takes longer over them and shares between neighbours (`uChance`)
+   all or nothing at an edge, and edges shimmer
+   - What water mirrors of the land is one random ray per pixel and frame. Where there's much of it
+     around, the filter takes longer over it and shares between neighbours (`uChance`). Such pixels are
+     marked in the last bit of their distance (`note()`)
+   - Close by, leaves uncover each other all the time. So it knows how far away things were a frame ago
+     (`uBefore`: `buffers.lit` is there twice) and only believes what was at the same distance
+   - Birds have a negative distance, and leave -100 in the history's alpha: nothing of them is kept
 9. Bloom, eye adaptation (1x1 target; opens wide at night, and by day only where all is in the shade; it
    also notes the average colour of the picture, a little of which strays everywhere and keeps shade from
-   being pitch black), grade, grain
+   being pitch black), sharpening, motion blur, grade, grain. Things are blurred along their way for half a
+   frame, like on film (`uShutter`). In free flight turning doesn't blur (`uTurned`), only what we fly past;
+   in video not at all, as every frame there is made of many moments
 
 Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
-  the same billows in the same places (`billows()`). Volumetric ones are drawn small, and smoothed
-  only on their own side of an edge, or a ridge in front of them gets a bright outline
+  the same billows in the same places (`billows()`, which has to follow whatever `cloudDensity()` does).
+  Volumetric ones are drawn small, and smoothed only on their own side of an edge, or a ridge in front of
+  them gets a bright outline. A pixel moves with the cloud as soon as there's any of it to be seen, or its
+  rim is there twice. Strides through a cloud never end in the same places twice (`dither2()`), or there
+  are level lines on it
 - Seen from afar the weather moves, far faster than life: `lib/wind.js`. It turns the storms on the cloud
   map about their centres, which are listed there by hand: with another map they'd be elsewhere. Near us
   and at the lighthouses it's still, so volumetric clouds know nothing of it, and composed skies stay
@@ -79,7 +89,8 @@ Notes
 - A beam is a cone, and is evaluated where a ray gets deepest into it, not where it passes closest
   (`beamGlow()`): near its end the two are far apart
 - Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
-  picture), then the small sky map. `openness()` darkens corners. Both cost nothing at level 0
+  picture), then the small sky map. `openness()` darkens corners; what it finds within a pixel of us is
+  ourselves. Both cost nothing at level 0
 - In the hollow world a ray that never leaves the air is split at its highest point, or clouds near
   the horizon get a dead straight edge
 
@@ -88,6 +99,8 @@ Notes
 - A tile is replaced only when all 4 children are ready, and children melt out of their parent
 - Photographs go to the graphics card as plain pixels, two tiles a frame, and `sentOff()` lets go of
   them and of the meshes once they're there. What stays would have to be cleared away in mid-film
+- Heights are unpacked from the PNG files (`lib/heights.js`), never read off a canvas: Brave, and Firefox
+  and Safari in private windows, change what one reads there, and the land is full of spikes
 - Workers decode, and sculpt the two capes from outlines in `lib/sites.js`: the elevation data has
   no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
@@ -103,8 +116,9 @@ Notes
   are often missing too, which `mend()` fills, or there'd be trenches miles deep between tiles
 - The tiles end at 85 degrees. Seen from outside, the holes at the poles are drawn as sea (`ground` in
   composite.js), and `polar()` puts ice on it
-- The mesh is coarser than the coast. Where it climbs out of the water, that's shore (`ashore` in
-  shaders/terrain.js), and looks like the photograph further uphill
+- The mesh is coarser than the coast. Where it climbs out of the sea, that's shore (`ashore` in
+  shaders/terrain.js), and looks like the photograph further uphill. Slope maps say how much is water, and
+  how much of that is the sea: a river's banks may well be steep
 - Near the capes steep ground is painted as bare rock, fading out along the coast (`ROCKY`). Never
   decide such things by the tile: they'd change along its edges
 - Below level 2 a tile is drawn with every second, fourth or eighth row of its mesh where that's off
@@ -129,7 +143,8 @@ Notes
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
   green; blocks that look alike are drawn all at once, and those on bare ground or out of sight
-  skipped: tile workers mark where anything could grow, and how high that is (`plots`).
+  skipped: tile workers mark where anything could grow, and how high that is (`plots`). Their maps say
+  how the ground climbs, and foliage hangs down to it all round.
   Heights on the plants' maps count from the ground below us (`uMapFrom`): half floats are too coarse
   for metres a mile up.
   `lib/birds.js` - Gulls, which take fright and leave as the horizon lifts. `lib/traffic.js`
@@ -140,8 +155,9 @@ Notes
 - `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
   lift us over them (`follow()`). While the world isn't whole its middle is a ceiling (`roof()`), and
   whoever sets the bend outright must call `fit()`: past the middle there's nothing to draw. `src/main.js` - Modes, interface, links. `lib/places.js` - Places
-- Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. `hover`
-  keeps our height while the ground is still changing under us
+- Going somewhere (`jump` in main.js) waits in the dark until the land in view is there. It goes dark from
+  as bright as the last frame was (`seen`), whatever was fading then. `hover` keeps our height while the
+  ground is still changing under us
 - `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
   view (`view.depth`, `view.ahead()`) and what's overhead. `readings` in main.js take turns, so that
   no frame pays for them all. New names need letters that are in `public/fonts/serif.woff2`
@@ -169,7 +185,9 @@ Notes
 7. GPU `sin()` is imprecise for tiny angles: use `sine()` and `sinc()` from world.js
 8. **Testing**: `?manual` stops the loop and exposes `window.invearth` (`seek`, `frame`,
    `stream`, `arrive`). Occluded windows are throttled to 1 fps, so use headless Chrome:
-   `--headless=new --use-angle=gl-egl`. Editing source reloads pages mid-render
+   `--headless=new --use-angle=gl-egl`. Editing source reloads pages mid-render. Read the canvas right
+   after a frame, without waiting: it's empty then. Firefox has no clock for the graphics card, and with
+   `privacy.resistFingerprinting` too few textures for our shaders, which the page says at the start
 9. **No derivatives inside a branch** (`dFdx`, `fwidth`, plain `texture`): they are NaN along its
    edge, and 0 x NaN is still NaN. Set the value inside, differentiate outside
 10. **Try both graphics cards.** NVIDIA's compiler dropped a term of `dx + turn(dz)` in the wave
@@ -191,7 +209,9 @@ Notes
 16. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
    making a shader cheaper
 17. **Stills don't show everything.** They load only what the view needs. The running film loads for
-   the views ahead too, so its tiles split earlier, and seams can show that no still has
+   the views ahead too, so its tiles split earlier, and seams can show that no still has. And whatever the
+   temporal filter does wrong shows only in motion: draw a moment in motion and the same one standing still,
+   and look at the difference
 18. **What differs from wall to wall must be `flat`** (city): interpolated, it changes a little across
    a wall, and windows flicker
 19. **Every card has its own `sin()`.** A hash made of one gives everybody different rocks. Use
