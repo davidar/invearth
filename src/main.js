@@ -431,7 +431,7 @@ async function init() {
       const moving = velocity.ahead || velocity.across || velocity.rise;
       if (moving || velocity.pressed) hover = null;
       if (bendTo !== null) {
-        const rate = dt * (0.12 + 0.5 * (1 - Math.abs(view.bend)));
+        const rate = dt * (0.01 + 0.62 * Math.sqrt(1 - Math.abs(view.bend))); // it starts and stops gently
         view.bend += clamp(bendTo - view.bend, -rate, rate);
         if (view.bend === bendTo) bendTo = null;
       }

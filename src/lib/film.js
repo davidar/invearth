@@ -264,10 +264,13 @@ export function sampleFilm(time, view) {
   const t = clamp(time, 0, DURATION);
 
   // Nothing shows until the ground is flat, so hurry there. Then the edge of
-  // the world climbs out of the sea, and the sky closes at a steady pace.
+  // the world climbs out of the sea, and the sky closes at a steady pace. It's
+  // too heavy to stop at once: it comes to rest around the beat it closes on.
   const flat = CUES.lift + 1.8;
+  const last = clamp((t - CUES.closed) / 1.2 + 0.5, 0, 1);
+  const closing = last > 0 ? CUES.closed - 0.6 + 1.2 * (last - last ** 3 + last ** 4 / 2) : t;
   view.bend = t < flat ? -((1 - clamp((t - CUES.lift) / (flat - CUES.lift), 0, 1)) ** 3)
-    : clamp((t - flat) / (CUES.closed - flat), 0, 1) ** 1.3;
+    : last === 1 ? 1 : ((closing - flat) / (CUES.closed - flat)) ** 1.3;
 
   // The far tower isn't quite overhead, so the way there leans a little. Ease
   // onto it while the world closes.

@@ -338,6 +338,8 @@ export const taaFragment = /* glsl */ `
   uniform float uFresh;        // the least a new frame counts for: more when many are blended anyway
   out vec4 outColor;           // a: how soft moving has made it
 
+  const float NARROW = 3.1;    // how closely we look: less is calmer and softer
+
   // Weigh by brightness so the sun and lamps don't flicker
   vec3 squash(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
   vec3 unsquash(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4); }
@@ -345,21 +347,27 @@ export const taaFragment = /* glsl */ `
   void main() {
     ivec2 ip = ivec2(gl_FragCoord.xy);
     vec4 cur = texelFetch(uCurrent, ip, 0);
-    vec3 m1 = vec3(0.0), m2 = vec3(0.0);
+    vec3 m1 = vec3(0.0), m2 = vec3(0.0), now = vec3(0.0);
+    // No pixel was looked at in its very middle this time. What's there we gather from all around:
+    // the nearest one alone is all bright or all dark at an edge, and edges would never be still
+    vec2 off = uJitter * uResolution * 0.5;
+    vec3 wx = vec3(-1.0, 0.0, 1.0) - off.x, wy = vec3(-1.0, 0.0, 1.0) - off.y;
+    wx = exp(-NARROW * wx * wx); wy = exp(-NARROW * wy * wy);
+    wx /= wx.x + wx.y + wx.z; wy /= wy.x + wy.y + wy.z;
     float t = abs(cur.a);
     bool alive = false;
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
       vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(x, y), ivec2(0), ivec2(uResolution) - 1), 0);
       vec3 q = squash(s.rgb);
       m1 += q; m2 += q * q;
+      now += q * wx[x + 1] * wy[y + 1];
       t = min(t, abs(s.a));
       alive = alive || s.a < 0.0;
     }
-    if (t > 2.0 * R) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
+    if (t > 2.0 * R && uK * R > -0.9999) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
     if (t > NEVER * 0.99) t = FAR;
     m1 /= 9.0;
     vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
-    vec3 now = squash(cur.rgb);
 
     vec3 rd = viewRay(vUv + uJitter * 0.5);
     vec2 uv;
