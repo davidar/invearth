@@ -105,6 +105,10 @@ export const compositeFragment = /* glsl */ `
     float gaps = max(1.0 - smoothstep(0.30, 0.46, broad.g), 0.7 * (1.0 - smoothstep(0.26, 0.44, fine.g)));
     vec3 snow = vec3(0.80, 0.84, 0.88) * mix(1.0, 0.88 + 0.5 * n, 0.4 + 0.6 * sea) * mix(1.0, clamp(map.r / 0.86, 0.6, 1.0), 0.5);
     snow = mix(snow, vec3(0.10, 0.16, 0.22), sea * gaps * 0.7);
+    // An ice sheet as bright as it is would be a blank. Leave room for clouds to be whiter,
+    // and bring out what little the map shows of its domes, ridges and streams
+    float tone = map.g / max(textureLod(uMarble, equirectUv(d), 5.5).g, 0.01);
+    snow = mix(snow, vec3(0.25, 0.32, 0.42) * clamp(pow(tone, 9.0), 0.45, 2.2) * (1.0 + 0.7 * n), sheet);
     ice *= amount;
     water *= 1.0 - ice;
     return mix(albedo, snow, ice);
