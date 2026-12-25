@@ -16,7 +16,7 @@ import { createScore } from './lib/score.js';
 import { createRecorder } from './lib/recorder.js';
 
 const $ = (id) => document.getElementById(id);
-const { clamp, smoothstep } = THREE.MathUtils;
+const { clamp, smoothstep, lerp } = THREE.MathUtils;
 const canvas = $('view');
 const body = document.body;
 const params = new URLSearchParams(location.search);
@@ -51,6 +51,8 @@ function createRenderer() {
     throw new Error('This browser offers no 3D graphics.');
   }
   if (!made.extensions.has('EXT_color_buffer_float')) throw new Error('This needs a newer graphics card.');
+  // Every card has 16. But a browser may hold back, so that all of them look the same to those who'd tell people apart
+  if (made.capabilities.maxTextures < 16) throw new Error('This browser limits 3D graphics too much, probably to keep you from being tracked.');
   made.toneMapping = THREE.NoToneMapping;
   return made;
 }
@@ -463,10 +465,11 @@ async function init() {
       // Not in one step, if anybody is looking
       const from = view.altitude;
       stand();
-      if (fade && !offline) view.altitude = from + (view.altitude - from) * (1 - Math.exp(-dt * 2));
+      const goal = view.altitude;
+      if (fade && !offline) view.altitude = lerp(from, goal, 1 - Math.exp(-dt * 2));
       height = ground(view.dir);
       controls.level();
-      if (!jump && terrain.isSettled) hover = null;
+      if (!jump && terrain.isSettled && Math.abs(view.altitude - goal) < 0.002 * goal) hover = null;
     }
     // Never let the film's path clip a hill that has just streamed in
     if (view.altitude < height + 0.0025) view.altitude = height + 0.0025;
