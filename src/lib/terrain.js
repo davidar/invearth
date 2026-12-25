@@ -468,7 +468,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         if (tile.near > reach * 1.5) continue;
         let from = tile;
         while (!from.photo) from = from.parent;
-        const across = from.plots ? Math.sqrt(from.plots.length / 3) : 1;
+        const plots = from.plots ?? [3, 0, from.peak];
+        const across = Math.sqrt(plots.length / 3);
         const n = across / 2 ** (tile.z - from.z); // of its squares, along our side
         const [i0, j0] = [(tile.x * n) % across, (tile.y * n) % across];
         const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
@@ -476,8 +477,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         for (let j = 0; j < n; j++) {
           for (let i = 0; i < n; i++) {
             const plot = (Math.floor(j0 + j) * across + Math.floor(i0 + i)) * 3;
-            const [what, low, high] = from.plots ? from.plots.subarray(plot, plot + 3) : [3, 0, from.peak];
-            if (what) visit(what, x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half, low, high);
+            if (!plots[plot]) continue;
+            visit(plots[plot], x + (2 * i + 1 - n) * half, z + (2 * j + 1 - n) * half, half, plots[plot + 1], plots[plot + 2]);
           }
         }
       }
