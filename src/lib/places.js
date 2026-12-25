@@ -5,7 +5,7 @@
  */
 export const PLACES = [
   { name: 'Cape Otway', lat: -38.8618, lon: 143.5145, above: 0.05, heading: -36, pitch: 14, sun: [-23.4, -121] },
-  { name: 'Ponta do Albernaz', lat: 39.5196, lon: -31.2329, alt: 0.15, heading: -74, pitch: 7, sun: [-23.4, -144] },
+  { name: 'Ponta do Albernaz', lat: 39.5185, lon: -31.2407, above: 0.045, heading: 60, pitch: 7, sun: [-20, -88] },
   { name: 'Everest', lat: 27.86, lon: 86.79, above: 2.6, heading: 22, pitch: 2, sun: [8, 140] },
   { name: 'Grand Canyon', lat: 36.215, lon: -113.03, above: 0.7, heading: 262, pitch: -10, sun: [10, -50] },
   { name: 'Mount Fuji', lat: 35.4, lon: 138.565, above: 0.9, heading: 107, pitch: 9, sun: [-20, 120] },
