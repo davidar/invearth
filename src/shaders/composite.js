@@ -708,8 +708,17 @@ export const compositeFragment = /* glsl */ `
       close *= 1.0 - smoothstep(0.06, 0.45, px); // too small to tell apart
       glow = mix(glow, glow * 0.4 + pts * (2.0 + 4.0 * l), close);
     }
-    // Up close the streets are bright, not the whole town
-    return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * min(glow, 1.0) * mix(albedo * 0.09, vec3(0.02), smoothstep(0.004, 0.05, px)), known);
+    // Up close the streets are bright, not the whole town. From higher up the map only has the
+    // main roads: between them is the glitter of all the others
+    vec3 town = mix(albedo * 0.09, vec3(0.02), smoothstep(0.004, 0.05, px));
+    float homes = smoothstep(0.012, 0.06, px) * known;
+    if (homes > 0.0) {
+      vec4 part = textureLod(uNoise, q / 11.0, log2(max(px * 11.6, 1.0)));
+      vec4 grit = textureLod(uNoise, q / 2.3, log2(max(px * 55.0, 1.0))), fine = textureLod(uNoise, q.zxy / 0.71, log2(max(px * 180.0, 1.0)));
+      town += vec3(1.0, 0.90, 0.76) * homes * (0.03 + 0.48 * mix(smoothstep(0.38, 0.95, fine.b) * (0.5 + fine.r), smoothstep(0.40, 0.95, grit.g), smoothstep(0.05, 0.13, px)) + 0.22 * smoothstep(0.35, 0.9, grit.r)) * smoothstep(0.30, 0.62, part.a * 0.6 + part.g * 0.4 + 0.25 * l) * smoothstep(0.02, 0.6, l);
+      real *= mix(1.0, 0.42 + 0.75 * smoothstep(0.15, 0.95, l), homes);
+    }
+    return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * min(glow, 1.0) * town, known);
   }
 
   // How much of the sky is left open by what stands around, as far as the picture shows it
