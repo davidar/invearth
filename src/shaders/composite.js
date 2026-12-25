@@ -140,10 +140,10 @@ export const compositeFragment = /* glsl */ `
     if (c < 0.05) return 0.0;
     c = smoothstep(0.05, 0.85, c);
     vec3 q = d * (R + mix(CLOUD_LO, CLOUD_HI, mix(0.14, 0.40, c)));
-    float base = remap(textureLod(uNoise, q / 27.0 + vec3(uTime * 0.0004, 0.0, 0.0), log2(max(px * 4.7, 1.0))).r, 1.0 - mix(0.34, 1.0, c), 1.0);
+    float base = remap(textureLod(uNoise, q / 27.0 + vec3(uTime * 0.0004, 0.0, 0.0), log2(max(px * 4.7, 1.0))).r, 1.0 - mix(0.45, 1.0, c), 1.0);
     if (base <= 0.0) return 0.0;
     vec3 e = textureLod(uNoise, q / 6.1 - vec3(0.0, uTime * 0.002, 0.0), log2(max(px * 21.0, 1.0))).rgb;
-    base = remap(base, (1.0 - e.g * 0.55 - e.b * 0.45) * 0.62 * (1.0 - base * 0.5), 1.0);
+    base = remap(base, (1.0 - e.g * 0.55 - e.b * 0.45) * mix(0.93, 0.62, c) * (1.0 - base * 0.5), 1.0);
     base = remap(base, 0.17 * (1.0 - smoothstep(0.25, 0.8, px)), 1.0);   // what the finest details take off
     return 0.55 * smoothstep(0.0, 0.10, base) + 0.45 * sqrt(base);
   }
@@ -1222,7 +1222,7 @@ export const compositeFragment = /* glsl */ `
 #ifndef PANORAMA
     color += beamGlow(ro, rd, tEnd, pixel) + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
 #endif
-    float back = min(cloud.a < 0.5 ? cloudDist : tEnd, NEVER);
+    float back = min(cloud.a < 0.9 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA
     back = note(back, mirrors && cloud.a > 0.5);
     // Birds are gone before the temporal filter could learn their shape: a

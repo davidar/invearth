@@ -102,17 +102,18 @@ export const cloudDensityChunk = /* glsl */ `
     float c = cloudMap(cloudUv(dir), log2(max(cloudPixel / cloudMapPixel(), 1.0)), w);
     if (c < 0.05) return 0.0;
     c = smoothstep(0.05, 0.85, c);
-    // Thin weather stays low and flat; thick weather towers
+    // Thin weather stays low, thick weather towers. Small clouds rise in domes, the smallest least
     float top = mix(0.30, 1.0, c);
-    float shape = smoothstep(0.0, 0.12, y) * (1.0 - smoothstep(top * 0.55, top, y));
+    float shape = smoothstep(0.0, 0.12, y) * (1.0 - smoothstep(top * 0.55, top, y)) * (1.0 - 0.35 * (1.0 - c) * max(y - 0.12, 0.0) / top);
     vec3 q = dir * (R + h);
     vec4 n = textureLod(uNoise, q / 27.0 + vec3(uTime * 0.0004, 0.0, 0.0), log2(max(cloudPixel * 4.7, 1.0)));
-    float base = remap(n.r * shape, 1.0 - mix(0.34, 1.0, c), 1.0);
+    float base = remap(n.r * shape, 1.0 - mix(0.45, 1.0, c), 1.0);
     if (base <= 0.0) return 0.0;
     if (detail) {
       vec3 e = textureLod(uNoise, q / 6.1 - vec3(0.0, uTime * 0.002, 0.0), log2(max(cloudPixel * 21.0, 1.0))).rgb;
       float v = e.g * 0.55 + e.b * 0.45;
-      base = remap(base, (1.0 - v) * 0.62 * (1.0 - base * 0.5), 1.0);
+      // More so in thin weather, or its clouds would be smooth ovals
+      base = remap(base, (1.0 - v) * mix(0.93, 0.62, c) * (1.0 - base * 0.5), 1.0);
       cloudHollow = 1.0 - smoothstep(0.25, 0.75, v);
       if (fine > 0.0 && base > 0.0 && base < 0.7) {
         vec3 f = textureLod(uNoise, q / 1.55 + vec3(uTime * 0.004, 0.0, 0.0), log2(max(cloudPixel * 83.0, 1.0))).rgb;
@@ -123,7 +124,7 @@ export const cloudDensityChunk = /* glsl */ `
       // Crisp: a billow is thick within a few dozen metres of its skin
       base = remap(base, 0.02, 0.24);
     } else {
-      base = remap(base, 0.10, 0.60);
+      base = remap(base, mix(0.33, 0.10, c), mix(0.70, 0.60, c));
     }
     return base * mix(0.6, 1.6, c);
   }
@@ -573,7 +574,8 @@ export const finalFragment = /* glsl */ `
     vec3 lo = min(min(a, b), min(d, e)), hi = max(max(a, b), max(d, e));
     vec3 room = max(-min(lo, c) / (4.0 * hi + 1e-5), (1.0 - max(hi, c)) / (4.0 * lo - 4.0 - 1e-5));
     float lobe = clamp(max(room.r, max(room.g, room.b)), -0.1875, 0.0) * mix(0.45, 1.0, clamp(mid.a, 0.0, 1.0));
-    c = max((c + lobe * (a + b + d + e)) / (1.0 + 4.0 * lobe), 0.0);
+    // Only a touch beyond what's around, or things would have outlines
+    c = clamp((c + lobe * (a + b + d + e)) / (1.0 + 4.0 * lobe), max(min(lo, c) - 0.012, 0.0), max(hi, c) + 0.012);
 
     // What passes us close by is blurred along its way, as on film
     float t = abs(texelFetch(uCurrent, ivec2(vUv * uSize), 0).a);
