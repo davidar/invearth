@@ -280,8 +280,10 @@ export function createTerrain({ anisotropy = 8, detail = 1, cache = 600, sharp =
 
   function evict(visible) {
     if (tiles.size - roots.length <= cache) return;
+    // A view can need more than that. What was wanted a moment ago will be again
+    const since = tiles.size - roots.length > cache * 1.5 ? frame : frame - 120;
     const idle = [...tiles.values()]
-      .filter((t) => t.z > MIN_ZOOM && !(t.z === IMAGE_ZOOM && t.site) && t.state !== 'loading' && t.lastUsed < frame && !visible.has(t))
+      .filter((t) => t.z > MIN_ZOOM && !(t.z === IMAGE_ZOOM && t.site) && t.state !== 'loading' && t.lastUsed < since && !visible.has(t))
       .sort((a, b) => a.lastUsed - b.lastUsed || b.z - a.z);
     for (const tile of idle.slice(0, tiles.size - roots.length - cache)) {
       if (tile.mesh) {

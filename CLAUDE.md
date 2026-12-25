@@ -55,7 +55,8 @@ Notes
 - Mapbox quadtree z3-z18 (z20 on the capes), streamed around the camera and the film's path ahead
 - A tile is replaced only when all 4 children are ready, and children melt out of their parent
 - Workers decode, and sculpt the two capes from outlines in `lib/sites.js`: the elevation data has
-  no cliffs. Terrain-RGB 404 = open ocean, not an error
+  no cliffs. Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8
+  bits, light falls on a cliff in stripes
 - Land is drawn taller from high up, true to life near the ground, and high mountains are
   stretched much less than hills: `lift()`, in both terrain.js and shaders/world.js
 - Vertices are relative to the tile centre: float32 is too coarse at Earth scale
@@ -80,6 +81,8 @@ Notes
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, 16 moments blended into each
   frame, the sun moving across its disc between them. About an hour
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
+- `tools/jumps.mjs` - Steps through the film looking for things that pop. Run it after any change
+  to the sky or the terrain; it should list only flashes of the lighthouses
 
 ## Gotchas & Lessons Learned
 1. **THREE vector methods mutate**: aliasing a vector in `travel()` once made W spin the camera
@@ -97,8 +100,10 @@ Notes
    edge, and 0 x NaN is still NaN. Set the value inside, differentiate outside
 10. **Try both graphics cards.** NVIDIA's compiler dropped a term of `dx + turn(dz)` in the wave
    spectrum and the sea lost its crests. It's written as one complex product now
-11. Step through the film looking for patches that change far more in one frame than in the next:
-   things that pop in or out are easy to miss in stills
+11. **Relief must be level on average.** Where one kind gives way to another, a difference between
+   their averages becomes a step, drawn as a dark line
+12. **As the world passes through flat** (about 55.8 s) rays run for a million km. Check that moment
+   after touching anything that divides by uK
 
 ## Locations
 - Cape Otway Lighthouse, Victoria: -38.856762, 143.511926. Three flashes every 18 s

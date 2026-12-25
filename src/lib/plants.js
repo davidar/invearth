@@ -314,7 +314,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
               u.uCell.value = ring.cell;
               u.uReachIn.value.fromArray(reach);
               const eye = Math.hypot(Math.max(0, away - side * 0.7), clearance);
-              mesh.userData.shapes[0] = ring.grass ? tufts[eye < 0.03 ? 1 : 0] : domes[Math.min(ring.detail.find(([d]) => eye < (grand ? d * 2.2 : d))[1], this.level + 1)];
+              mesh.userData.shapes[0] = ring.grass ? tufts[eye < 0.03 ? 1 : 0] : domes[Math.min(ring.detail.find(([d]) => eye < (grand ? d * 3.6 : d))[1], this.level + 1)];
               mesh.userData.sphere.copy(sphere);
               mesh.renderOrder = away;
             }
