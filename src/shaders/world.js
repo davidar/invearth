@@ -107,7 +107,11 @@ export const toneChunk = /* glsl */ `
     float land = smoothstep(-0.002, 0.012, c.r + c.g - 2.0 * c.b + 0.004) * smoothstep(0.05, 0.22, c.r);
     vec3 to = max(FIT * c, 0.0);
     to.g = max(to.g, 0.54 * to.r);   // ochre: haze turns anything redder pink
-    return mix(c, to, land);
+    to = mix(c, to, land);
+    // Salt and snow aren't pink, and no lagoon is quite so emerald
+    to.g = max(to.g, 0.94 * min(to.r, to.b));
+    float vivid = smoothstep(2.4, 5.0, to.g / max(to.r, 0.004)) * smoothstep(0.02, 0.06, to.g);
+    return mix(to, vec3(dot(to, vec3(0.25, 0.60, 0.15))), 0.42 * vivid);
   }
   // No leaf is without red or blue
   vec3 natural(vec3 c) {
@@ -163,6 +167,7 @@ export const skyChunk = /* glsl */ `
   const float CLOUD_LO = 3.4;
   const float CLOUD_HI = 9.5;
   const float CLOUD_MID = 6.0;
+  const float NEAR = 3.0;          // before any cloud
   const vec3 BETA_R = vec3(5.802e-3, 13.558e-3, 33.1e-3);
   const float BETA_M = 3.0e-3;
   const vec3 OZONE = vec3(0.016, 0.044, 0.002);   // all of it, straight down
@@ -179,6 +184,15 @@ export const skyChunk = /* glsl */ `
     // Ozone, high above, takes the green out of a low sun: hence rose and violet
     float slant = (1.0 + smoothstep(0.02, -0.12, mu)) / (m + 0.088 * exp(-7.0 * m));
     return exp(-depth * airmass - OZONE * slant) * dayAmount(mu);
+  }
+
+  // By night it's the day on the far side that lights things, once there is one to
+  // see: a place an angle away stands at half that angle above the horizon. Most
+  // comes from its near edge, though, so lower down
+  vec3 dayside(vec3 up, float mu) {
+    vec3 side = uSun - up * mu;
+    float climb = 0.22 * acos(clamp(mu, -1.0, 1.0));
+    return uK > 0.0 ? side * (cos(climb) / max(length(side), 1e-3)) + up * sin(climb) : up;
   }
 
   // km across a pixel of the cloud map, which is smaller on phones

@@ -143,20 +143,23 @@ export const compositeFragment = /* glsl */ `
     // Clouds have hard edges, once we're near enough to see them
     float close = 1.0 - smoothstep(0.4, 2.0, px);
     float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
+    // Relief: bright towards the light, and in the shade of whatever rises there
+    vec3 side = uSun - d * mu;
+    float sn = max(length(side), 1e-3), s = max(px * 1.6, 5.0);
+    side /= sn;
+    float slope = (weather(normalize(d + side * s / R), px, lod) - c) * 9.0 / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
-      // Relief: bright towards the sun, and in the shade of whatever rises there
-      vec3 side = uSun - d * mu;
-      float sn = max(length(side), 1e-3), s = max(px * 1.6, 5.0);
-      side /= sn;
-      float slope = (weather(normalize(d + side * s / R), px, lod) - c) * 9.0 / s;
-      float lit = (max(mu, 0.02) - slope * sn) / sqrt(1.0 + slope * slope);
+      float lit = (max(mu, 0.02) - slope * sn) * steep;
       float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * s * 4.0 / R)), lod + 1.5).r;
       float shade = smoothstep(-0.10, 0.25, (beyond - c) * 13.0 / (s * 4.0) - max(mu, 0.0) / sn);
       light = mix(light, max(lit, 0.0), 0.75) * (1.0 - 0.55 * shade);
     }
+    // By night the same, by the light of the far side
+    vec3 from = dayside(d, mu);
+    float moonlit = max((dot(from, d) - slope * 2.2 * dot(from, side)) * steep, 0.0);
     cover *= far;
     vec3 color = SUN / PI * mix(0.16, 0.66, smoothstep(0.10, 0.78, c))
-      * (sunTransmittance(mu, 7.0) * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023));
+      * (sunTransmittance(mu, 7.0) * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023) * (0.30 + 1.10 * moonlit));
     color += vec3(0.7, 0.8, 1.0) * lightning(d) * 2.4 * cover * (1.0 - day);
     return vec4(color, cover);
   }
@@ -291,7 +294,7 @@ export const compositeFragment = /* glsl */ `
       float tc = (c * ob - od) / sin2;
       float t = clamp(tc, span.x, span.y), s = ob + c * t;
       // From high up a beam is thinner than a pixel: spread it out
-      float r = length(vec2(s * BEAM_WIDTH + LENS, 0.7 * pixel * t));
+      float r = length(vec2(s * BEAM_WIDTH + LENS, mix(0.7, 1.7, smoothstep(2.0, 12.0, t)) * pixel * t));
       vec3 gap = o + rd * tc - b.xyz * (ob + c * tc);
       float q = dot(gap, gap) / (r * r);
       if (q > 9.0) continue;
@@ -305,7 +308,7 @@ export const compositeFragment = /* glsl */ `
       float phase = 0.35 + 1.3 * pow(max(c * -1.0, 0.0), 6.0) + 0.4 * c * c;
       // Only the lowest air is misty. And the higher we are the larger than life:
       // a slow star, turning on the sea
-      float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 4.5 * smoothstep(1.5, 24.0, t));
+      float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 7.0 * smoothstep(1.5, 24.0, t));
       // Right over our heads it dazzles
       murk *= 1.0 + 9.0 * exp(-t * t / 0.00022);
       sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
@@ -656,7 +659,7 @@ export const compositeFragment = /* glsl */ `
     float day = dayAmount(mu);
     vec3 L = toLocal(g, uSun);
     vec3 n = toLocal(g, nE);
-    float glass = step(3.5, surface.w) - step(4.5, surface.w), leaves = step(2.5, surface.w) - glass;
+    float birds = step(4.5, surface.w), glass = step(3.5, surface.w) - birds, leaves = step(2.5, surface.w) - glass - birds;
 
     vec3 direct = SUN * sunTransmittance(mu, g.h);
     if (direct.r > 1e-4) {
@@ -666,6 +669,7 @@ export const compositeFragment = /* glsl */ `
     vec3 lit = vec3(max(dot(nE, uSun), 0.0));
     // Leaves let some light through, which turns it yellow-green
     if (leaves > 0.5) lit = lit * 0.75 + vec3(0.72, 1.30, 0.40) * (0.17 * max(0.35 + dot(nE, uSun), 0.0) + 0.70 * pow(max(dot(rd, L), 0.0), 3.0));
+    if (birds > 0.5) lit = lit * 0.75 + 0.25 * max(0.35 + dot(nE, uSun), 0.0) + 0.35 * pow(max(dot(rd, L), 0.0), 4.0);
 
     float near = 1.0 - smoothstep(60.0, 260.0, t);
     float open = 0.5 + 0.5 * dot(nE, g.dir);
@@ -993,6 +997,7 @@ export const compositeFragment = /* glsl */ `
       cloud += texture(uCloudLight, vUv + (i < 2 ? vec2(o.y, 0.0) : vec2(0.0, o.y)) * cpx * 1.2) * 0.0625;
     }
     float cloudDist = texture(uCloudDepth, vUv).r;
+    if (tEnd < NEAR && tEnd < cloudDist) cloud = CLEAR;
     vec3 lights = uAurora > 0.5 ? aurora(rd, tEnd) : vec3(0.0);
 #endif
 

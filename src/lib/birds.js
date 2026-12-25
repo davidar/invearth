@@ -45,7 +45,7 @@ export function createBirds(shared) {
   const shape = bird();
   const alarm = { value: new THREE.Vector2() };
   const exag = { value: 1 };
-  const flocks = [[1, 230], [0, 520]].map(([gulls, count]) => {
+  const flocks = [[1, 190], [0, 320]].map(([gulls, count]) => {
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(shape.position, 3));
     geometry.setAttribute('aSpan', new THREE.Float32BufferAttribute(shape.span, 1));

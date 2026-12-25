@@ -26,8 +26,8 @@ export const birdVertex = /* glsl */ `
   }
 
   // Wheeling in the wind that the cliff throws upwards. More of them sit in the
-  // scrub, out of sight, until something is wrong.
-  bool sitting() { return gl_InstanceID % 5 > 1; }
+  // scrub, out of sight, until something is wrong. Those then make off over the sea.
+  bool sitting() { return gl_InstanceID % 5 > 0; }
   float flown(float t) {   // how far a bird has got with its fright
     float wait = sitting() ? 0.1 + 1.6 * hash(8) * hash(16) : 0.6 * hash(8);
     return smoothstep(0.0, sitting() ? 4.2 : 4.0, uAlarm.y + (t - uTime) * uAlarm.x - wait);
@@ -46,6 +46,7 @@ export const birdVertex = /* glsl */ `
     if (sitting()) {
       vec3 seat = vec3(mix(-95.0, 120.0, hash(18)), 72.2, mix(-70.0, 34.0, hash(19)));
       p = mix(seat, p, go);
+      p.xz += vec2(mix(-3.0, 5.0, hash(20)), mix(3.0, 7.0, hash(21))) * go * max(uAlarm.y + (t - uTime) * uAlarm.x - 2.5, 0.0);
     }
     return p;
   }
@@ -100,7 +101,7 @@ export const birdVertex = /* glsl */ `
       p.y += w.y * 0.5;
     }
     float size = (gulls ? 1.15 : 1.12) * mix(0.9, 1.1, hash(15));
-    if (gulls && sitting()) size *= smoothstep(0.0, 0.03, go);
+    if (gulls && sitting()) size *= smoothstep(0.0, 0.03, go) * (1.0 - smoothstep(0.0, 4.0, uAlarm.y - 6.0 - 11.0 * hash(22)));
     if (!gulls) size *= smoothstep(0.5, 0.46, abs(at.x) / RUN);
 
     vec2 arc = fromGround(at.xz * 0.001 - uGround.xy);

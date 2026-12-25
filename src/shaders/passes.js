@@ -139,6 +139,8 @@ export const cloudFragment = /* glsl */ `
     if (uAlt > CLOUD_LO && uAlt < CLOUD_HI) tA = 0.0;
     else for (int i = 0; i < 4; i++) if (r[i] > 0.0) tA = min(tA, r[i]);
     for (int i = 0; i < 4; i++) if (r[i] > tA + 1e-3) tB = min(tB, r[i]);
+    // Things nearby are cut out of the clouds later on, pixel by pixel
+    if (tEnd < NEAR && tEnd < tA) tEnd = firstHit(shell(rd.y, uAlt, 0.0));
     tB = min(min(tB, tEnd), 340.0);
     if (tA >= tB) return;
 
@@ -178,7 +180,7 @@ export const cloudFragment = /* glsl */ `
       // March a little way to the sun
       float tau = 0.0, hop = 0.35;
       float along = 0.0;
-      vec3 sunE = uSun;
+      vec3 sunE = mu > -0.14 ? uSun : dayside(g.dir, mu);
       for (int k = 0; k < 5; k++) {
         along += hop;
         vec3 q = g.dir * (R + g.h) + sunE * along;
@@ -199,7 +201,7 @@ export const cloudFragment = /* glsl */ `
       float y = clamp((g.h - CLOUD_LO) / (CLOUD_HI - CLOUD_LO), 0.0, 1.0);
       vec3 S = SUN * sunTransmittance(mu, g.h) * scat * 1.55;
       S += SUN * vec3(0.017, 0.025, 0.038) * dayAmount(mu) * (0.35 + 0.65 * y) * (1.15 - 0.65 * hollow);
-      S += SUN * vec3(0.0022, 0.0036, 0.0064) * (0.4 + 0.6 * y);
+      S += SUN * vec3(0.0022, 0.0036, 0.0064) * mix(0.4 + 0.6 * y, (0.05 + 0.20 * y) + 1.30 * exp(-tau * 0.34), smoothstep(-0.14, -0.24, mu));
       S += vec3(0.7, 0.8, 1.0) * lightning(g.dir) * 2.6 * (1.0 - dayAmount(mu)) * d;
 
       float a = exp(-d * SIGMA * 3.4 * ds / 3.0);
