@@ -663,9 +663,9 @@ export const compositeFragment = /* glsl */ `
       direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, day));
       if (t < 400.0) direct *= castShadow(p, n);
     }
-    float lit = max(dot(nE, uSun), 0.0);
-    // Leaves let some light through
-    if (leaves > 0.5) lit = lit * 0.75 + 0.25 * max(0.35 + dot(nE, uSun), 0.0) + 0.35 * pow(max(dot(rd, L), 0.0), 4.0);
+    vec3 lit = vec3(max(dot(nE, uSun), 0.0));
+    // Leaves let some light through, which turns it yellow-green
+    if (leaves > 0.5) lit = lit * 0.75 + vec3(0.72, 1.30, 0.40) * (0.17 * max(0.35 + dot(nE, uSun), 0.0) + 0.70 * pow(max(dot(rd, L), 0.0), 3.0));
 
     float near = 1.0 - smoothstep(60.0, 260.0, t);
     float open = 0.5 + 0.5 * dot(nE, g.dir);

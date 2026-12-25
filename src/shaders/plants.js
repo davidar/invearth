@@ -127,8 +127,8 @@ const plantChunk = /* glsl */ `
     size = vec3(wide, max(tall, wide * 0.66), wide * (0.8 + 0.4 * hash(id, 6)));
     foot = vec3(at, lift((ground.r - 0.25 - ground.g * wide * 0.4) * 0.001));
     // The photograph has the canopy's own shade in it; leaves are lighter
-    vec3 tint = mix(vec3(0.115, 0.140, 0.048), vec3(0.205, 0.190, 0.080), hash(id, 7));
-    tint = mix(tint, vec3(0.27, 0.25, 0.165), step(0.86, hash(id, 8)));
+    vec3 tint = mix(vec3(0.062, 0.100, 0.034), vec3(0.128, 0.138, 0.058), hash(id, 7));
+    tint = mix(tint, vec3(0.185, 0.200, 0.142), step(0.84, hash(id, 8)));
     color = mix(tint, c * 2.6, 0.40) * (0.75 + 0.5 * hash(id, 9));
     vec3 leaf = natural(c);
     leaf *= mix(1.7, 0.085 / max(lightOf(leaf), 0.02), 0.5) * mix(vec3(1.22, 1.04, 0.82), vec3(0.80, 0.94, 0.98), hash(id, 7));
@@ -149,8 +149,11 @@ const plantChunk = /* glsl */ `
 export const plantVertex = /* glsl */ `
   ${plantChunk}
   in float aSpray;
+  in vec3 aTwig;        // along and across a twig, and which it is; or less than 0
   uniform float uPixel;
   out vec3 vNormal;
+  out vec3 vTwig;
+  flat out float vSeed;
   out vec3 vColor;
   out vec3 vLeaf;       // metres within the plant
   out vec3 vLocal;
@@ -173,7 +176,14 @@ export const plantVertex = /* glsl */ `
     if (thin > 0.0) m.xz += across * (max(1.0, length(vec2(length(foot.xy), cameraPosition.y - foot.z)) * uPixel * 600.0 / thin) - 1.0);
 #endif
     m.xz += sway;
+#ifndef GRASS
+    // Twigs stir on their own, as gusts pass over
+    float gust = 0.35 + 0.65 * smoothstep(-0.2, 1.0, sin(uTime * 0.8 + (foot.x + aBlock.z * uCell) * 34.0) * sin(uTime * 0.47 + (foot.y + aBlock.w * uCell) * 41.0));
+    m += step(0.0, aTwig.z) * aTwig.x * gust * 0.05 * sin(uTime * vec3(4.1, 5.3, 3.7) + aTwig.z * vec3(50.0, 31.0, 71.0) + seed * 40.0) * vec3(1.0, 0.5, 1.0);
+#endif
     vLeaf = m + seed * 71.0;
+    vTwig = aTwig;
+    vSeed = seed;
     vec3 n = normalize(pose(normal, seed) / size);
     n.xz = fromGround(n.xz);
     vNormal = n;
@@ -196,9 +206,24 @@ export const plantFragment = /* glsl */ `
   in vec3 vLeaf;
   in vec3 vLocal;
   in float vHigh;
+  in vec3 vTwig;
+  flat in float vSeed;
   layout(location = 0) out vec4 outAlbedo;
   layout(location = 1) out vec4 outNormal;
   layout(location = 2) out vec4 outDist;
+
+  float chance(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+
+  // Leaves in two rows along a stem, leaning forward. p: along the stem from 0 to 1,
+  // and across, 1 where it is widest. Gives how far inside a leaf we are, how far
+  // along it, how far to the side of its middle, and which it is
+  vec4 rows(vec2 p, float many, float fat, float id) {
+    float right = step(0.0, p.y), y = abs(p.y), k = (p.x - y * 0.3) * many + right * 0.5, i = floor(k);
+    float from = (i + 0.5 - right * 0.5) / many, luck = chance(vec3(i + right * 40.0, id * 91.0, many));
+    float along = y / max(min(5.0 * from, 1.25 * (1.0 - from)) * (0.50 + 0.62 * luck), 0.02), across = k - i - 0.5;
+    return vec4(0.5 * fat * min(2.6 * sqrt(along) * (1.0 - along), 1.0) - abs(across), along, across, luck);
+  }
+
   void main() {
 #ifdef GRASS
     outAlbedo = vec4(sqrt(vColor * mix(0.45, 1.15, vHigh)), 0.0);
@@ -208,6 +233,27 @@ export const plantFragment = /* glsl */ `
 #endif
     vec3 n = normalize(vNormal), v = normalize(vLocal);
     float px = length(fwidth(vLeaf));
+    vec2 dt = fwidth(vTwig.xy);
+    if (vTwig.z >= 0.0) {
+      // A twig: side shoots, each with two rows of leaves, on some bushes long and narrow
+      vec2 p = vTwig.xy;
+      p.y += 0.22 * sin(p.x * 5.0 + vTwig.z * 40.0) * p.x;
+      float narrow = step(0.62, fract(vSeed * 13.0)), many = mix(5.0, 3.0, narrow), leaves = mix(8.0, 7.0, narrow), id = vTwig.z + vSeed;
+      float clear = 1.0 - smoothstep(0.5, 1.4, (dt.x + 0.3 * dt.y) * many), small = 1.0 - smoothstep(0.35, 1.1, dt.y * leaves);
+      vec4 shoot = rows(p, many, mix(0.62, 1.0, small), id);
+      if (shoot.x < -0.6 * (1.0 - clear)) discard;
+      vec4 leaf = rows(shoot.yz * vec2(1.0, 2.0), leaves, mix(0.95, 0.62, narrow), shoot.w + id);
+      if (leaf.x < -0.6 * (1.0 - small)) discard;
+      vec3 lean = vec3(leaf.w, fract(leaf.w * 7.3), fract(leaf.w * 23.7)) - 0.5;
+      n = normalize(n + (lean * 1.3 + sign(leaf.z) * (vec3(shoot.w, fract(shoot.w * 5.1), fract(shoot.w * 17.3)) - 0.5) * 0.7) * small + vec3(0.0, 0.12, 0.0));
+      vec3 color = vColor * mix(0.30, 1.12, smoothstep(0.0, 0.75, vHigh)) * mix(0.74, 0.70 + 0.62 * fract(leaf.w * 3.7), small);
+      color = mix(color, color * vec3(1.5, 1.05, 0.6), step(0.93, leaf.w) * small);           // a few have turned
+      color *= 1.0 + 0.35 * small * (1.0 - smoothstep(0.03, 0.09, abs(leaf.z)));              // the rib
+      outAlbedo = vec4(sqrt(color), 0.0);
+      outNormal = vec4(uFrame * n, 3.0);
+      outDist = vec4(length(vLocal));
+      return;
+    }
     // Leaves close by; further off, only their sprays
     float fine = 1.0 - smoothstep(0.03, 0.16, px), some = 1.0 - smoothstep(0.25, 1.1, px);
     vec4 a = texture(uNoise, vLeaf / 5.3), b = texture(uNoise, vLeaf / 1.31);
@@ -231,7 +277,7 @@ export const plantShadowVertex = /* glsl */ `
     vec3 foot, size, color;
     float seed;
     if (!grow(foot, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-    vec3 m = pose(position, seed) * size * 0.94;
+    vec3 m = pose(position, seed) * size * 0.86;
     gl_Position = projectionMatrix * viewMatrix * vec4(bendArc(fromGround(foot.xy + m.xz * 0.001), foot.z + m.y * 0.001), 1.0);
   }
 `;

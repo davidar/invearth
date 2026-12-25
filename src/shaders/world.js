@@ -165,6 +165,7 @@ export const skyChunk = /* glsl */ `
   const float CLOUD_MID = 6.0;
   const vec3 BETA_R = vec3(5.802e-3, 13.558e-3, 33.1e-3);
   const float BETA_M = 3.0e-3;
+  const vec3 OZONE = vec3(0.016, 0.044, 0.002);   // all of it, straight down
   const float H_R = 8.0;
   const float H_M = 1.2;
 
@@ -175,7 +176,9 @@ export const skyChunk = /* glsl */ `
     float m = max(mu, 0.0);
     float airmass = 1.0 / (m + 0.05 * exp(-12.0 * m));
     vec3 depth = BETA_R * H_R * exp(-h / H_R) + BETA_M * 1.1 * H_M * exp(-h / H_M);
-    return exp(-depth * airmass) * dayAmount(mu);
+    // Ozone, high above, takes the green out of a low sun: hence rose and violet
+    float slant = (1.0 + smoothstep(0.02, -0.12, mu)) / (m + 0.088 * exp(-7.0 * m));
+    return exp(-depth * airmass - OZONE * slant) * dayAmount(mu);
   }
 
   // km across a pixel of the cloud map, which is smaller on phones

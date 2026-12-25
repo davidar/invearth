@@ -16,98 +16,123 @@ const REACH = [0.62, 0.75, 1, 1.5]; // how far they go on, at each level of deta
 
 // Finer bushes nearby, broad clumps beyond
 const RINGS = [
-  { cell: 0.0027, reach: [-1, 0, 0.27, 0.33], detail: [[0.055, 3], [0.14, 2], [1e9, 1]] },
+  { cell: 0.0027, reach: [-1, 0, 0.27, 0.33], detail: [[0.017, 4], [0.055, 3], [0.14, 2], [1e9, 1]] },
   { cell: 0.0085, reach: [0.25, 0.32, 1.4, 1.65], detail: [[0.5, 2], [1.0, 1], [1e9, 0]] },
   { cell: 0.00062, reach: [-1, 0, 0.036, 0.050], grass: true },
   { cell: 0.0015, reach: [0.034, 0.048, 0.20, 0.26], grass: true },
 ];
 
+const random = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+const ball = (detail) => mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute('normal').deleteAttribute('uv'));
+const shape = () => ({ position: [], normal: [], spray: [], twig: [], index: [] });
+const GOLDEN = 2.39996; // sunflower-seed spacing
+
+/** The way a point of a bush faces, if the whole is lit as one dome */
+const facing = (p) => new THREE.Vector3(p.x, p.y * 0.9 + 0.12, p.z).normalize();
+
 /**
- * A bush is a dome of sprays: lumps of leaves pointing up and out, with dark
- * gaps between. Seen from nearer each is a dark heart with sprigs standing out
- * of it, or its outline would be a ball's. Unit size, standing on y = 0.
+ * A twig growing out of a ball at `middle` in the direction n: a card folded along
+ * its stem. The shader cuts leaves out of it.
  */
-function bush(sprays, detail, sprigs = 0, folded = false) {
-  const ball = mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute('normal').deleteAttribute('uv'));
-  const at = ball.attributes.position;
-  const out = { position: [], normal: [], spray: [], index: [] };
+function twig(out, middle, n, depth, long, seed, spray) {
+  const r = (k) => random(seed, k) - 0.5;
+  const p = new THREE.Vector3();
+  const stem = new THREE.Vector3(n.x + r(1) * 1.1, n.y + 0.35 + r(2) * 1.1, n.z + r(3) * 1.1).normalize();
+  const side = new THREE.Vector3(r(4), r(5), r(6)).cross(stem).normalize();
+  const first = out.position.length / 3;
+  const tint = random(seed, 8);
+  for (const [along, across] of [[0, 0], [0.5, 1], [1, 0], [0.5, -1]]) {
+    p.copy(n).multiplyScalar(depth).addScaledVector(stem, long * along).addScaledVector(side, long * 0.25 * across);
+    p.y *= 0.86;
+    p.add(middle);
+    p.y = Math.max(p.y, 0);
+    out.position.push(p.x, p.y, p.z);
+    const light = facing(p).multiplyScalar(0.58).addScaledVector(n, 0.50).addScaledVector(side, across * 0.22);
+    light.x += r(9) * 0.35;
+    light.z += r(10) * 0.35;
+    light.normalize();
+    out.normal.push(light.x, light.y, light.z);
+    out.spray.push(spray + tint * 0.75 + (along > 0.6 ? 0.22 : -0.12));
+    out.twig.push(along, across, tint);
+  }
+  out.index.push(first, first + 1, first + 2, first, first + 2, first + 3);
+}
+
+/** A dark ball for twigs to grow out of */
+function heart(out, sphere, middle, size, squash, seed, spray) {
+  const at = sphere.attributes.position;
   const n = new THREE.Vector3();
   const p = new THREE.Vector3();
-  const [stem, side] = [new THREE.Vector3(), new THREE.Vector3()];
-  const random = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+  const first = out.position.length / 3;
+  for (let v = 0; v < at.count; v++) {
+    n.fromBufferAttribute(at, v).normalize();
+    p.copy(n).multiplyScalar(size * (1 + 0.16 * Math.sin(v * 12.9898 + seed * 4.1)));
+    p.y *= squash;
+    p.add(middle);
+    p.y = Math.max(p.y, 0);
+    out.position.push(p.x, p.y, p.z);
+    // Light it mostly as a whole, a little ball by ball
+    n.multiplyScalar(0.62).addScaledVector(facing(p), 0.58).normalize();
+    out.normal.push(n.x, n.y, n.z);
+    out.spray.push(spray);
+    out.twig.push(0, 0, -1);
+  }
+  for (const k of sphere.index.array) out.index.push(first + k);
+}
+
+/** A bush: a dome of sprays, each a dark heart with twigs all round. Unit size, standing on y = 0. */
+function bush(sprays, twigs, close) {
+  const out = shape();
+  const sphere = ball(0);
+  const n = new THREE.Vector3();
   for (let i = 0; i < sprays; i++) {
-    // Sunflower-seed spacing over a dome, biggest in the middle
+    // Biggest in the middle
     const f = (i + 0.5) / sprays;
-    const a = i * 2.39996 + 0.4 * Math.sin(i * 7.1);
+    const a = i * GOLDEN + 0.4 * Math.sin(i * 7.1);
     const reach = Math.sqrt(f) * 0.72;
-    const y = 0.60 * Math.sqrt(1 - reach * reach) + 0.07 * Math.sin(i * 5.3);
-    const lean = new THREE.Vector3(Math.cos(a) * reach, y, Math.sin(a) * reach);
-    const size = (sprays < 6 ? 0.52 : 0.34) * (1.08 - 0.3 * f) * (1 + 0.18 * Math.sin(i * 11.7));
-    const first = out.position.length / 3;
-    for (let v = 0; v < at.count; v++) {
-      n.fromBufferAttribute(at, v).normalize();
-      const rough = 1 + 0.16 * Math.sin(v * 12.9898 + i * 4.1);
-      p.copy(n).multiplyScalar(size * rough * (sprigs ? 0.84 : 1));
-      p.y *= 0.86;
-      p.add(lean);
-      p.y = Math.max(p.y, 0);
-      out.position.push(p.x, p.y, p.z);
-      // Light it mostly as a whole, a little spray by spray
-      const whole = new THREE.Vector3(p.x, p.y * 0.9 + 0.12, p.z).normalize();
-      n.multiplyScalar(0.62).addScaledVector(whole, 0.58).normalize();
-      out.normal.push(n.x, n.y, n.z);
-      out.spray.push(sprigs ? ((i * 0.618) % 1) * 0.6 - 0.75 : (i * 0.618) % 1);
-    }
-    for (const k of ball.index.array) out.index.push(first + k);
-    for (let j = 0; j < sprigs; j++) {
+    const middle = new THREE.Vector3(Math.cos(a) * reach, 0.60 * Math.sqrt(1 - reach * reach) + 0.07 * Math.sin(i * 5.3), Math.sin(a) * reach);
+    const size = 0.34 * (1.08 - 0.3 * f) * (1 + 0.18 * Math.sin(i * 11.7));
+    const tone = (i * 0.618) % 1;
+    heart(out, sphere, middle, size * (close ? 0.60 : 0.74), 0.86, i, tone * 0.4 - 1.2);
+    for (let j = 0; j < twigs; j++) {
       // All over the ball, though few underneath
-      const r = (k) => random(i * 31 + j, k) - 0.5;
-      const turn = j * 2.39996 + i;
-      const up = 1 - 1.55 * ((j + 0.5) / sprigs);
-      const round = Math.sqrt(1 - up * up);
-      n.set(Math.cos(turn) * round, up, Math.sin(turn) * round);
-      stem.set(n.x + r(1) * 1.1, n.y + 0.35 + r(2) * 1.1, n.z + r(3) * 1.1).normalize();
-      side.set(r(4), r(5), r(6)).cross(stem).normalize();
-      const long = size * (0.62 + 0.5 * random(i * 31 + j, 7));
-      const wide = long * (folded ? 0.25 : 0.32);
-      const foot = p.copy(n).multiplyScalar(size * 0.68).clone();
-      const start = out.position.length / 3;
-      const tint = random(i * 31 + j, 8);
-      const corners = folded ? [[0, 0], [0.5, 1], [1, 0], [0.5, -1]] : [[0.15, 1], [1, 0], [0.15, -1]];
-      for (const [along, across] of corners) {
-        p.copy(foot).addScaledVector(stem, long * along).addScaledVector(side, wide * across);
-        p.y *= 0.86;
-        p.add(lean);
-        p.y = Math.max(p.y, 0);
-        out.position.push(p.x, p.y, p.z);
-        const whole = new THREE.Vector3(p.x, p.y * 0.9 + 0.12, p.z).normalize();
-        whole.multiplyScalar(0.58).addScaledVector(n, 0.50).addScaledVector(side, across * 0.22);
-        whole.x += r(9) * 0.35;
-        whole.z += r(10) * 0.35;
-        whole.normalize();
-        out.normal.push(whole.x, whole.y, whole.z);
-        out.spray.push(((i * 0.618) % 1) * 0.55 + tint * 0.75 + (along > 0.6 ? 0.22 : -0.12));
-      }
-      out.index.push(start, start + 1, start + 2);
-      if (folded) out.index.push(start, start + 2, start + 3);
+      const seed = i * 71 + j;
+      const up = 1 - 1.55 * ((j + 0.5) / twigs);
+      n.set(Math.cos(j * GOLDEN + i), 0, Math.sin(j * GOLDEN + i)).multiplyScalar(Math.sqrt(1 - up * up)).setY(up);
+      twig(out, middle, n, size * (close ? 0.38 + 0.36 * random(seed, 11) : 0.68), size * (0.62 + 0.5 * random(seed, 7)) * (close ? 0.76 : 0.9), seed, tone * 0.55);
     }
+  }
+  return out;
+}
+
+/** The same from further off: a single heart, and fewer, bigger twigs */
+function thicket(twigs, long) {
+  const out = shape();
+  const middle = new THREE.Vector3(0, 0.16, 0);
+  const n = new THREE.Vector3();
+  heart(out, ball(twigs > 50 ? 1 : 0), middle, 0.72, 0.82, 1, -0.95);
+  for (let j = 0; j < twigs; j++) {
+    const up = 1 - 1.05 * ((j + 0.5) / twigs);
+    n.set(Math.cos(j * GOLDEN), 0, Math.sin(j * GOLDEN)).multiplyScalar(Math.sqrt(1 - up * up)).setY(up);
+    twig(out, middle, n, 0.52 + 0.24 * random(j, 11), long * (0.75 + 0.5 * random(j, 7)), j, 0.5 * random(j, 12));
   }
   return out;
 }
 
 /** The least that passes for a bush, far off or as a shadow */
 function lump() {
-  const ball = mergeVertices(new THREE.IcosahedronGeometry(1, 0).deleteAttribute('normal').deleteAttribute('uv'));
-  const position = Array.from(ball.attributes.position.array, (v, i) => (i % 3 === 1 ? Math.max(v * 0.62 + 0.34, 0) : v * 0.86));
-  return { position, normal: position, spray: new Array(position.length / 3).fill(0.5), index: [...ball.index.array] };
+  const out = shape();
+  const sphere = ball(0);
+  heart(out, sphere, new THREE.Vector3(0, 0.34, 0), 0.86, 0.72, 0, 0.5);
+  return out;
 }
 
 /** A tuft of grass: blades leaning out of one spot. Unit size. */
 function tuft(blades) {
-  const out = { position: [], normal: [], spray: [], index: [] };
+  const out = shape();
   for (let i = 0; i < blades; i++) {
     const f = (i + 0.5) / blades;
-    const a = i * 2.39996;
+    const a = i * GOLDEN;
     const [c, s] = [Math.cos(a), Math.sin(a)];
     const lean = 0.18 + 0.5 * f + 0.1 * Math.sin(i * 7.7);
     const tall = 1 - 0.45 * f + 0.12 * Math.sin(i * 5.1);
@@ -119,6 +144,7 @@ function tuft(blades) {
       const n = new THREE.Vector3(c * 0.42, 1, s * 0.42).normalize();
       out.normal.push(n.x, n.y, n.z);
       out.spray.push((i * 0.618) % 1);
+      out.twig.push(0, 0, -1);
     }
     out.index.push(first, first + 1, first + 2, first + 2, first + 1, first + 3, first + 2, first + 3, first + 4);
   }
@@ -221,12 +247,13 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     uColor0: { value: maps[0].target.textures[1] }, uColor1: { value: maps[1].target.textures[1] },
     uMapView0: { value: maps[0].view }, uMapView1: { value: maps[1].view },
   };
-  const [domes, tufts] = [[lump(), bush(4, 0), bush(11, 0, 13), bush(17, 0, 26, true)], [tuft(7), tuft(13)]].map((shapes) => shapes.map((shape) => {
+  const [domes, tufts] = [[lump(), thicket(34, 0.70), thicket(96, 0.44), bush(17, 32), bush(19, 64, true)], [tuft(7), tuft(13)]].map((all) => all.map((made) => {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(shape.position, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(shape.normal, 3));
-    g.setAttribute('aSpray', new THREE.Float32BufferAttribute(shape.spray, 1));
-    g.setIndex(shape.index);
+    g.setAttribute('position', new THREE.Float32BufferAttribute(made.position, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(made.normal, 3));
+    g.setAttribute('aSpray', new THREE.Float32BufferAttribute(made.spray, 1));
+    g.setAttribute('aTwig', new THREE.Float32BufferAttribute(made.twig, 3));
+    g.setIndex(made.index);
     return g;
   }));
 
@@ -264,7 +291,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     }
     return crowd;
   }
-  for (const [pass, ring, shape] of [[1, 0, 2], [1, 2, 0], [2, 0, 1]]) crowdOf(pass, ring, shape); // to be compiled in time
+  for (const [pass, ring, shape] of [[1, 0, 2], [1, 2, 0], [2, 0, 0]]) crowdOf(pass, ring, shape); // to be compiled in time
 
   const pool = [];
   let blocks = [];      // those in reach, nearest first
@@ -340,7 +367,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
       for (const crowd of crowds.values()) crowd.mesh.visible = false;
       for (const { sphere: s, seen, ring, shape, corner, away } of blocks) {
         if ((pass > 1 && RINGS[ring].grass) || !test(s, seen)) continue;
-        const crowd = crowdOf(pass, ring, pass > 1 ? 3 - pass : shape);
+        const crowd = crowdOf(pass, ring, pass > 1 ? 0 : shape);
         if (!crowd.mesh.visible) { crowd.mesh.visible = true; crowd.count = 0; crowd.mesh.renderOrder = away; }
         if (crowd.count < most) crowd.corners.array.set(corner, crowd.count++ * 4);
       }
