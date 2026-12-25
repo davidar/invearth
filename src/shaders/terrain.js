@@ -124,6 +124,7 @@ export const terrainFragment = /* glsl */ `
 
     // Sand is warm, water isn't; glint and surf in the photograph still count
     float water = slope.b * (1.0 - smoothstep(0.02, 0.05, (albedo.r - albedo.b) * (1.0 - slope.b * 0.6)));
+    if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
 
     // Up close the photograph runs out: add grain, and make bare rock of the
     // cliffs, where a photograph from above is only a smear
@@ -201,7 +202,7 @@ export const terrainFragment = /* glsl */ `
     }
     // Depth, of which one value is set aside for lakes and rivers
     float depth = vHeight > 0.0032 ? 254.0 / 255.0 : clamp(-vHeight / 0.018, 0.0, 1.0);
-    outAlbedo = vec4(sqrt(max(albedo, 0.0)), water > 0.01 ? depth : street);
+    outAlbedo = vec4(sqrt(max(albedo, 0.0)), water > 0.0 ? depth : street);
     outNormal = vec4(normal, water);
     outDist = vec4(length(vLocal));
   }

@@ -24,6 +24,7 @@ const ROADS = {
 // One lamp: the light it throws on the ground, softly, and the lamp itself: [radius in metres, brightness]
 const POOL = [[14, 0.022], [6.5, 0.055]];
 const LAMP = [1.5, 1];
+const GAPS = [0.86, 1.1, 0.94, 1.22, 0.9, 1.02, 1.9, 0.98, 1.14, 0.84, 1.06];
 const PER_LAMP = 130; // what one lamp comes to from afar, where towns are drawn brighter than life
 
 export async function drawStreets({ url, z, lat }) {
@@ -50,12 +51,12 @@ export async function drawStreets({ url, z, lat }) {
       for (let i = 2; i < path.length; i += 2) ctx.lineTo(path[i] * scale, path[i + 1] * scale);
     }
   };
-  // Round dashes of no length are dots
+  // Round dashes of no length are dots. No street has its lamps quite evenly, or all of them on
   const dots = (radius, light, kind, apart) => {
     const wide = Math.max((radius * 2) / texel, 1.5);
     const thin = (radius * 2) / texel / wide;
     ctx.lineCap = 'round';
-    ctx.setLineDash([0, apart / texel]);
+    ctx.setLineDash(GAPS.flatMap((gap) => [0, (gap * apart) / texel]));
     ctx.lineDashOffset = (-apart / texel) * 0.5;
     ctx.lineWidth = wide;
     ctx.strokeStyle = ink(kind, light * thin * thin);
