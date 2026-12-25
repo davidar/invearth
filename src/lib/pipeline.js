@@ -78,7 +78,7 @@ export function createPipeline(renderer, maps, level = 2) {
   clearShadows();
 
   const clouds = pass(cloudFragment, {
-    ...shared, uGDist: u(null), uResolution: u(new THREE.Vector2()), uSteps: u(cloudSteps),
+    ...shared, uGDist: u(null), uResolution: u(new THREE.Vector2()), uSteps: u(cloudSteps), uNightMap: u(maps.night),
   });
   const sea = createSea(gpu, shared, level);
   const lighthouses = createLighthouses(shared);

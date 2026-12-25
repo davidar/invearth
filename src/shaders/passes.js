@@ -68,6 +68,15 @@ export const noiseFragment = /* glsl */ `
 `;
 
 export const cloudDensityChunk = /* glsl */ `
+  uniform sampler2D uNightMap;
+
+  // What the towns below throw up at the clouds: a light with no edges
+  vec3 townGlow(vec3 d) {
+    vec2 uv = equirectUv(d);
+    float l = 0.75 * pow(textureLod(uNightMap, uv, 1.7).r, 2.2) + 0.5 * pow(textureLod(uNightMap, uv, 3.6).r, 2.2);
+    return vec3(1.0, 0.57, 0.24) * l * 0.32;
+  }
+
   // Density of the volumetric deck. The satellite map says where the weather
   // is; the noise says what it looks like up close.
   float remap(float v, float a, float b) { return clamp((v - a) / (b - a), 0.0, 1.0); }
@@ -203,6 +212,7 @@ export const cloudFragment = /* glsl */ `
       vec3 S = SUN * sunTransmittance(mu, g.h) * scat * 1.55;
       S += SUN * vec3(0.017, 0.025, 0.038) * dayAmount(mu) * (0.35 + 0.65 * y) * (1.15 - 0.65 * hollow);
       S += SUN * vec3(0.0022, 0.0036, 0.0064) * mix(0.4 + 0.6 * y, (0.05 + 0.20 * y) + 1.30 * exp(-tau * 0.34), dusk);
+      if (mu < 0.10) S += townGlow(g.dir) * mix(1.0, 0.10, smoothstep(0.0, 0.7, y)) * (1.0 - smoothstep(-0.10, 0.10, mu));
       S += vec3(0.7, 0.8, 1.0) * lightning(g.dir, 0.0) * 2.6 * (1.0 - dayAmount(mu)) * d;
 
       float a = exp(-d * SIGMA * 3.4 * ds / 3.0);

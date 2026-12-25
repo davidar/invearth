@@ -19,7 +19,6 @@ export const compositeFragment = /* glsl */ `
   ${neverChunk}
   uniform sampler2D uMercator;
   uniform sampler2D uMarble;
-  uniform sampler2D uNightMap;
   uniform float uHasMercator;
   uniform float uStars;
   uniform float uAirDensity;
@@ -186,6 +185,9 @@ export const compositeFragment = /* glsl */ `
     cover *= far;
     vec3 color = SUN / PI * mix(0.16, 0.66, smoothstep(0.10, 0.78, c))
       * (sunTransmittance(mu, 7.0) * (0.10 + 0.90 * light) + vec3(0.05, 0.075, 0.11) * day + vec3(0.008, 0.013, 0.023) * (0.30 + 1.10 * moonlit));
+    // Towns shine through what's thin, and are drawn brighter than life from space, as below
+    if (mu < 0.10) color += townGlow(d) * mix(1.0, 0.30, smoothstep(0.15, 0.80, c)) * (1.0 - smoothstep(-0.10, 0.10, mu))
+      * mix(1.0, 3.0, smoothstep(0.0, 3.0, log2(max(px, 0.01))));
     color += vec3(0.7, 0.8, 1.0) * lightning(d, px) * 2.4 * cover * (1.0 - day);
     return vec4(color, cover);
   }
