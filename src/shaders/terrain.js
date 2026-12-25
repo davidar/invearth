@@ -117,6 +117,9 @@ export const terrainFragment = /* glsl */ `
     // pure green. No land is
     albedo += vec3(0.0125, 0.0150, 0.0090) * (1.0 - smoothstep(0.0, 0.030, dot(albedo, vec3(0.3, 0.6, 0.1)))) * (1.0 - slope.b);
     albedo = mix(natural(albedo), albedo, slope.b);
+    // Snow that lay in the shade is blue in them. It's white, and we have shadows of our own
+    float cold = smoothstep(0.72, 0.92, albedo.b / (albedo.g + 0.002)) * smoothstep(0.02, 0.12, (max(albedo.b, albedo.g) - albedo.r) / (albedo.r + albedo.g + albedo.b + 0.002));
+    albedo = mix(albedo, dot(albedo, vec3(0.30, 0.55, 0.15)) * vec3(1.32, 1.28, 1.24), cold * smoothstep(1.0, 1.8, vHeight) * (1.0 - slope.b));
     vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
     vec3 n = vec3(s, sqrt(max(1.0 - dot(s, s), 0.02)));
     n.xy *= liftSlope(vHeight) / 3.0;   // slopes are stored at three times life
@@ -174,6 +177,26 @@ export const terrainFragment = /* glsl */ `
         rock = mix(rock, vec3(0.040, 0.058, 0.024) * (0.55 + 1.1 * grain.b), hold);
         albedo = mix(albedo, rock, steep * close);
         relief = mix(relief, ((flute.g - MEAN) * 2.4 + (crag.g - MEAN) * 1.9 + (grain.g - MEAN) * 0.55 + (chip.g - MEAN) * 0.12 * near + (beds - 0.5) * 0.7) * 0.001, steep);
+      }
+      // Photographs taken from above are stretched down any other cliff. Give it beds and
+      // crags of its own, but not where it's all snow
+      float snow = smoothstep(0.38, 0.58, albedo.b) * (1.0 - smoothstep(0.04, 0.14, (albedo.r - albedo.b) / (albedo.r + albedo.b)));
+      float wild = smoothstep(0.20, 0.50, slant + (coarse.b - 0.5) * 0.12) * (1.0 - bare) * (1.0 - snow);
+      if (wild > 0.01) {
+        vec4 warp = texture(uNoise, q / 0.71);
+        vec4 crag = texture(uNoise, (ground + dir * vHeight * 0.55) / 0.147);
+        float level = vHeight * 1000.0 + (warp.a - 0.5) * 60.0 + (crag.a - 0.5) * 14.0 + (coarse.a - 0.5) * 5.0;
+        float beds = noise1(level * 0.0121) * 0.36 + noise1(level * 0.047 + 5.0) * 0.36 + noise1(level * 0.17 + 9.0) * 0.28;
+        beds = smoothstep(0.26, 0.72, beds);
+        float hollow = smoothstep(0.24, 0.70, crag.g * 0.62 + coarse.g * 0.38);
+        // Only the colour of the photograph, without its streaks
+        vec3 stone = mix(albedo, tone(textureLod(uSatellite, uWindow.xy + vUv * uWindow.z, 4.0).rgb, uCoarse.x), 0.8);
+        // In dry country it's sandstone, in plain layers
+        float dry = smoothstep(0.03, 0.22, (stone.r - stone.b) / (stone.r + stone.b + 0.002)) * smoothstep(0.10, 0.30, stone.r);
+        beds = mix(mix(0.5, beds, 0.55), beds, dry);
+        stone *= mix(mix(vec3(0.50, 0.46, 0.44), vec3(0.40, 0.27, 0.20), dry), vec3(1.14, 1.12, 1.08), beds) * (0.45 + 0.75 * hollow);
+        albedo = mix(albedo, stone, wild * close);
+        relief += wild * ((crag.g - MEAN) * 11.0 + (coarse.g - MEAN) * 3.0 + (beds - 0.5) * 5.0) * 0.001;
       }
       albedo *= 1.0 + close * ((grain.a - 0.5) * 0.7 + (coarse.b - 0.45) * 0.3);
       // Black and wet where the waves reach

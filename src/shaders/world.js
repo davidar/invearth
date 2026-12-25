@@ -104,9 +104,12 @@ export const worldChunk = /* glsl */ `
 export const toneChunk = /* glsl */ `
   vec3 calm(vec3 c) {
     const mat3 FIT = mat3(0.359, 0.015, 0.055, 0.746, 1.041, 0.130, -0.934, -1.023, 0.050);
-    float land = smoothstep(-0.002, 0.012, c.r + c.g - 2.0 * c.b + 0.004) * smoothstep(0.05, 0.22, c.r);
+    float hue = (c.r + c.g - 2.0 * c.b) / (c.r + c.g + c.b + 1e-3), snow = (1.0 - smoothstep(0.02, 0.09, hue)) * smoothstep(0.35, 0.60, c.b);
+    float land = smoothstep(-0.002, 0.012, c.r + c.g - 2.0 * c.b + 0.004) * smoothstep(0.05, 0.22, c.r) * (1.0 - snow);
     vec3 to = max(FIT * c, 0.0);
     to.g = max(to.g, 0.54 * to.r);   // ochre: haze turns anything redder pink
+    // It makes violet of grey stone, which it wasn't fitted to
+    to = mix(dot(c, vec3(0.30, 0.55, 0.15)) * vec3(0.50, 0.385, 0.285), to, smoothstep(0.08, 0.30, hue));
     to = mix(c, to, land);
     // Salt and snow aren't pink, and no lagoon is quite so emerald
     to.g = max(to.g, 0.94 * min(to.r, to.b));
