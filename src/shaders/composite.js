@@ -147,7 +147,7 @@ export const compositeFragment = /* glsl */ `
     vec3 e = textureLod(uNoise, q / 6.1 - vec3(0.0, uTime * 0.002, 0.0), log2(max(px * 21.0, 1.0))).rgb;
     base = remap(base, (1.0 - e.g * 0.55 - e.b * 0.45) * mix(0.93, 0.62, c) * (1.0 - base * 0.5), 1.0);
     base = remap(base, 0.17 * (1.0 - smoothstep(0.25, 0.8, px)), 1.0);   // what the finest details take off
-    return 0.55 * smoothstep(0.0, 0.10, base) + 0.45 * sqrt(base);
+    return 0.55 * smoothstep(0.0, 0.10 + 0.45 * min(px, 1.0), base) + 0.45 * sqrt(base);   // softer, the less of an edge fits a pixel
   }
 
   // Flat clouds, for everything too far away to march through.
@@ -185,20 +185,26 @@ export const compositeFragment = /* glsl */ `
     return sum;
   }
 
-  vec4 flatClouds(vec3 d, float px, float far) {
+  // Colour and cover; or just how thick, for what lies in their shade
+  vec4 flatClouds(vec3 d, float px, float far, bool shade) {
     Wind w = windAt(d);
     float lod = log2(max(px / cloudMapPixel(), 0.001));
-    float c = weather(d, px, lod, w);
-    if (c <= 0.0) return vec4(0.0);
     float mu = dot(d, uSun), day = dayAmount(mu), light = max(mu, 0.0);
     // Clouds have hard edges, once we're near enough to see them
     float close = 1.0 - smoothstep(0.4, 2.0, px);
-    float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
     // Relief: bright towards the light, and in the shade of whatever rises there
     vec3 side = uSun - d * mu;
     float sn = max(length(side), 1e-3), wide = max(px * 1.6, 5.0), s = mix(wide, max(px * 1.6, 0.9), solidity(px));
     side /= sn;
-    float slope = (weather(normalize(d + side * s / R), px, lod, w) - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
+    float c = 0.0, next = 0.0;
+    for (int i = 0; i < 2 * uOne; i++) {
+      next = weather(i == 0 ? d : normalize(d + side * s / R), px, lod, w);
+      if (i > 0) break;
+      c = next;
+      if (shade || c <= 0.0) return vec4(c);
+    }
+    float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
+    float slope = (next - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
       float lit = (max(mu, 0.02) - slope * sn) * steep;
       float beyond = cloudMap(cloudUv(normalize(d + side * wide * 4.0 / R)), lod + 1.5, w);
@@ -1107,6 +1113,52 @@ export const compositeFragment = /* glsl */ `
       if (!hit) tEnd = FAR;
     }
 
+    // The flat clouds beyond the void, those near us, and what they keep from the ground: all in one
+    // loop, and before anything is drawn, so that weather() is written out only once
+    vec2 deck = shell(rd.y, uAlt, CLOUD_MID);
+    float at[3] = float[3](deck.y, deck.x, hit ? tEnd : 0.0), shade = 1.0;
+    vec4 flatCloud[3];
+#ifdef PANORAMA
+    const int LAYERS = 2;
+#else
+    const int LAYERS = 3;
+    float outside = smoothstep(0.0, 2.0, max(uAlt - CLOUD_HI, CLOUD_LO - uAlt));
+#endif
+    for (int i = 0; i < LAYERS * uOne; i++) {
+      flatCloud[i] = vec4(0.0);
+      float t = at[i], far = 1.0;
+      if (t <= 0.0 || (i < 2 && t >= tEnd)) continue;
+#ifdef PANORAMA
+      // Just under the deck a single cloud would fill the sky, and every reflection
+      far = t > 2000.0 ? 1.0 : smoothstep(0.2, 4.0, CLOUD_MID - uAlt);
+#else
+      if (i < 2) far = smoothstep(200.0, 320.0, t);
+#endif
+      if (far <= 0.0) continue;
+      Place g = locate(ro + rd * t);
+      if (g.a > PI) continue;
+      float px = t * pixel / sqrt(max(abs(dot(rd, g.up)), 0.04));
+      vec3 d = g.dir;
+#ifndef PANORAMA
+      if (i == 2) {
+        // cloudShadow() looks above the tops of small clouds. Seen from high up their shadows lie beside them
+        far = smoothstep(0.05, 0.14, px) * (1.0 - smoothstep(1.5, 3.0, px)) * step(CLOUD_HI, uAlt);
+        if (far <= 0.0 || g.h > CLOUD_LO || dot(d, uSun) < -0.15) continue;
+        d = normalize(d * R + uSun * ((4.5 - g.h) / max(dot(d, uSun), 0.12)));
+      } else if (t < 900.0 && outside > 0.0) {
+        // Small ones float lower than great ones. Seen from the side they'd be a little way off from where
+        // they were when we flew among them, and as one kind gives way to the other they'd be there twice
+        float c = smoothstep(0.05, 0.85, cloudMap(cloudUv(d), max(log2(px / cloudMapPixel()), 0.0), STILL));
+        vec2 own = shell(rd.y, uAlt, mix(mix(CLOUD_LO, CLOUD_HI, mix(0.17, 0.45, c)), CLOUD_MID, max(smoothstep(500.0, 900.0, t), 1.0 - outside)));
+        t = i == 0 ? own.y : own.x;
+        if (t <= 0.0 || t >= tEnd) continue;
+        d = locate(ro + rd * t).dir;
+      }
+#endif
+      flatCloud[i] = flatClouds(d, px, far, i == 2);
+      if (i == 2) shade = 1.0 - 0.78 * far * (1.0 - exp(-12.0 * pow(flatCloud[i].x, 3.0)));
+    }
+
 #ifndef PANORAMA
     if (hit) {
       // The light that falls on it, sea or land
@@ -1116,7 +1168,8 @@ export const compositeFragment = /* glsl */ `
       float mu = dot(g.dir, uSun), px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
       vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h), open = direct;
       if (direct.r > 1e-4) {
-        direct *= mix(1.0, cloudShadow(g, px, windAt(g.dir)), smoothstep(0.0, 0.05, dayAmount(mu)));
+        Wind w = windAt(g.dir);
+        direct *= mix(1.0, min(cloudShadow(g, px, w), shade), smoothstep(0.0, 0.05, dayAmount(mu)));
         open = direct;
         if (tEnd < 400.0) {
           // On a mountainside the facets of the mesh would cast shadows on each other. At the capes
@@ -1154,26 +1207,6 @@ export const compositeFragment = /* glsl */ `
     float top = uK > 0.0 ? rd.y * (1.0 / uK - uAlt) : 0.0;
     bool crossesVoid = uK > 0.0 && air.y > 0.0 && air.y < tEnd;
     if (uK > 0.0 && air.y <= 0.0 && top > 0.0 && top < tEnd) { crossesVoid = true; air = vec2(top); }
-    vec2 deck = shell(rd.y, uAlt, CLOUD_MID);
-
-    float cd[2] = float[2](deck.y, deck.x);
-    vec4 flatCloud[2];
-    for (int i = 0; i < 2 * uOne; i++) {
-      flatCloud[i] = vec4(0.0);
-      float t = cd[i];
-      if (t <= 0.0 || t >= tEnd) continue;
-#ifdef PANORAMA
-      // Just under the deck a single cloud would fill the sky, and every reflection
-      float far = t > 2000.0 ? 1.0 : smoothstep(0.2, 4.0, CLOUD_MID - uAlt);
-#else
-      float far = smoothstep(200.0, 320.0, t);
-#endif
-      if (far <= 0.0) continue;
-      Place g = locate(ro + rd * t);
-      if (g.a > PI) continue;
-      float px = t * pixel / sqrt(max(abs(dot(rd, g.up)), 0.04));
-      flatCloud[i] = flatClouds(g.dir, px, far);
-    }
 
     const vec4 CLEAR = vec4(0.0, 0.0, 0.0, 1.0);
 #ifdef PANORAMA

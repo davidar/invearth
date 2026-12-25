@@ -236,13 +236,13 @@ export const skyChunk = /* glsl */ `
     vec3 at = dir * R, cell = floor(at / 200.0);
     float own = hash13(cell), beat = uTime * 1.3 + own * 17.0;
     float slot = floor(beat), f = fract(beat);
-    if (hash13(cell + slot * 3.7) < 0.965) return 0.0;
+    if (hash13(cell + slot * 3.7) < 0.956) return 0.0;
     vec3 c = normalize(cell + 0.5 + 0.3 * (vec3(hash13(cell + slot), hash13(cell - slot), 0.5) - 0.5));
     vec3 q = at - c * R;
     float r2 = dot(q, q);
     if (r2 > 9000.0) return 0.0;
-    // Only great storms have it
-    float storm = smoothstep(0.22, 0.50, cloudMap(cloudUv(c), log2(39.2 / cloudMapPixel()), w));
+    // Only great storms have it, not a crowd of fair-weather clouds
+    float storm = smoothstep(0.34, 0.48, cloudMap(cloudUv(c), log2(39.2 / cloudMapPixel()), w));
     float lumps = textureLod(uNoise, at / 71.0, log2(max(px * 1.8, 1.0))).g;
     lumps = 0.6 * lumps + 0.4 * textureLod(uNoise, at / 27.0 + lumps * 0.5, log2(max(px * 4.7, 1.0))).g;
     lumps = smoothstep(0.34, 0.66, lumps);
@@ -251,6 +251,8 @@ export const skyChunk = /* glsl */ `
     // Nothing of it crosses into the next cell
     vec3 edge = abs(at / 200.0 - cell - 0.5);
     float whole = 1.0 - smoothstep(0.36, 0.5, max(edge.x, max(edge.y, edge.z)));
+    // The small ones around a storm stay dark
+    whole *= smoothstep(0.16, 0.42, cloudMap(cloudUv(dir), log2(19.6 / cloudMapPixel()), w));
     return storm * whole * strokes * (0.06 + 0.94 * lumps) * (0.62 * exp(-r2 / 420.0) + 0.26 * exp(-r2 / 2000.0));
   }
 `;

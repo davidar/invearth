@@ -58,7 +58,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 
 Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
-  the same billows in the same places (`billows()`, which has to follow whatever `cloudDensity()` does).
+  the same billows in the same places (`billows()`, which has to follow whatever `cloudDensity()` does), and as
+  high up: small clouds float lower than great ones, and would be there twice, one beside the other.
   Volumetric ones are drawn small, and smoothed only on their own side of an edge, or a ridge in front of
   them gets a bright outline. A pixel moves with the cloud as soon as there's any of it to be seen, or its
   rim is there twice. Strides through a cloud never end in the same places twice (`dither2()`), or there
