@@ -92,10 +92,10 @@ export const cloudDensityChunk = /* glsl */ `
 
   float cloudPixel = 0.0;    // km across, where we're looking
   float cloudHollow = 0.0;   // set by the last look at the details: 1 deep between the billows
-  float cloudDensity(vec3 dir, float h, bool detail, float fine) {
+  float cloudDensity(vec3 dir, float h, bool detail, float fine, Wind w) {
     float y = (h - CLOUD_LO) / (CLOUD_HI - CLOUD_LO);
     if (y <= 0.0 || y >= 1.0) return 0.0;
-    float c = textureLod(uCloudMap, cloudUv(dir), log2(max(cloudPixel / cloudMapPixel(), 1.0))).r;
+    float c = cloudMap(cloudUv(dir), log2(max(cloudPixel / cloudMapPixel(), 1.0)), w);
     if (c < 0.05) return 0.0;
     c = smoothstep(0.05, 0.85, c);
     // Thin weather stays low and flat; thick weather towers
@@ -107,12 +107,12 @@ export const cloudDensityChunk = /* glsl */ `
     if (base <= 0.0) return 0.0;
     if (detail) {
       vec3 e = textureLod(uNoise, q / 6.1 - vec3(0.0, uTime * 0.002, 0.0), log2(max(cloudPixel * 21.0, 1.0))).rgb;
-      float w = e.g * 0.55 + e.b * 0.45;
-      base = remap(base, (1.0 - w) * 0.62 * (1.0 - base * 0.5), 1.0);
-      cloudHollow = 1.0 - smoothstep(0.25, 0.75, w);
+      float v = e.g * 0.55 + e.b * 0.45;
+      base = remap(base, (1.0 - v) * 0.62 * (1.0 - base * 0.5), 1.0);
+      cloudHollow = 1.0 - smoothstep(0.25, 0.75, v);
       if (fine > 0.0 && base > 0.0 && base < 0.7) {
         vec3 f = textureLod(uNoise, q / 1.55 + vec3(uTime * 0.004, 0.0, 0.0), log2(max(cloudPixel * 83.0, 1.0))).rgb;
-        float v = f.g * 0.5 + f.b * 0.5;
+        v = f.g * 0.5 + f.b * 0.5;
         base = remap(base, (1.0 - v) * 0.34 * fine, 1.0);
         cloudHollow = mix(cloudHollow, 1.0 - smoothstep(0.25, 0.75, v), 0.5 * fine);
       }
@@ -183,7 +183,7 @@ export const cloudFragment = /* glsl */ `
       Place g = locate(ro + rd * t);
       if (g.a > PI) break;
       cloudPixel = t * 2.0 * uTan.y / uCloudSize.y;
-      float d = cloudDensity(g.dir, g.h, true, 1.0 - smoothstep(0.25, 0.8, cloudPixel));
+      float d = cloudDensity(g.dir, g.h, true, 1.0 - smoothstep(0.25, 0.8, cloudPixel), STILL);
       if (within == 0) {
         if (d > 0.0) within = 3;
         continue;
@@ -204,7 +204,7 @@ export const cloudFragment = /* glsl */ `
         along += hop;
         vec3 q = g.dir * (R + g.h) + sunE * along;
         float qr = length(q);
-        tau += cloudDensity(q / qr, qr - R, false, 0.0) * hop;
+        tau += cloudDensity(q / qr, qr - R, false, 0.0, STILL) * hop;
         hop *= 1.7;
       }
       const float SIGMA = 4.5;
@@ -223,7 +223,7 @@ export const cloudFragment = /* glsl */ `
       S += SUN * vec3(0.0022, 0.0036, 0.0064) * mix(0.4 + 0.6 * y, (0.05 + 0.20 * y) + 1.30 * exp(-tau * 0.34), dusk);
       // Towns light them from below: what hangs down is bright, the folds between are dark
       if (mu < 0.10) S += townGlow(g.dir) * (0.10 + 1.75 * exp(-y * 5.0)) * (1.35 - 1.00 * hollow) * (1.0 - smoothstep(-0.10, 0.10, mu));
-      S += vec3(0.7, 0.8, 1.0) * lightning(g.dir, 0.0) * 2.6 * (1.0 - dayAmount(mu)) * d;
+      S += vec3(0.7, 0.8, 1.0) * lightning(g.dir, 0.0, STILL) * 2.6 * (1.0 - dayAmount(mu)) * d;
 
       float a = exp(-d * SIGMA * 3.4 * ds / 3.0);
       light += trans * S * (1.0 - a);

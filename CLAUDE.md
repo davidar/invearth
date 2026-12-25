@@ -48,6 +48,9 @@ Notes
 - Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
   the same billows in the same places (`billows()`). Volumetric ones are drawn small, and smoothed
   only on their own side of an edge, or a ridge in front of them gets a bright outline
+- Seen from afar the weather moves, far faster than life: `lib/wind.js`. It turns the storms on the cloud
+  map about their centres, which are listed there by hand: with another map they'd be elsewhere. Near us
+  and at the lighthouses it's still, so volumetric clouds know nothing of it, and composed skies stay
 - By night the light comes from the day on the far side: `dayside()`. Before the world has closed,
   call it the moon. Towns light the clouds above them: `townGlow()`
 - In the normal's w exactly 0 is land, 0.012 to 1 water, and there must be nothing in between:
@@ -164,7 +167,8 @@ Notes
 15. **A first visit waits for every shader to compile.** Functions are written out wherever they're
    called and loops of a fixed length unrolled: NVIDIA's compiler once took ten seconds over the composite.
    Call the big ones from one place only, and write loops up to `n * uOne`. And a big shader pays
-   everywhere for what it does anywhere: a second reflected ray, however written, cost every pixel
+   everywhere for what it does anywhere: a second reflected ray, however written, cost every pixel.
+   What it keeps in globals it carries from end to end: a wind handed on by value instead saved 1 ms
 16. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
    making a shader cheaper
 17. **Stills don't show everything.** They load only what the view needs. The running film loads for

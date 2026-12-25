@@ -163,8 +163,16 @@ export const bendChunk = /* glsl */ `
   }
 `;
 
+/** How far on the first of the two pictures of the weather is: see lib/wind.js. Not the same everywhere, or all of it would melt at once */
+export const windChunk = /* glsl */ `
+  uniform float uStage;
+  float stage(vec3 d) { return fract(uStage + 0.35 * sin(dot(d, vec3(3.1, 2.3, -2.7)))); }
+`;
+
 /** Sunlight, clouds and air, shared by the cloud pass and the final composite */
 export const skyChunk = /* glsl */ `
+  ${windChunk}
+  uniform sampler2D uWind;
   uniform sampler2D uCloudMap;
   uniform float uCloudDrift;
   uniform highp sampler3D uNoise;
@@ -210,9 +218,21 @@ export const skyChunk = /* glsl */ `
     return vec2(uv.x + uCloudDrift, uv.y);
   }
 
+  // Where the wind has the weather from: two pictures of it, and how much of the second we
+  // see. Near us the air is still. (Kept in globals, this made the whole shader slower)
+  struct Wind { vec4 from; float melt; };
+  const Wind STILL = Wind(vec4(0.0), 0.0);
+  Wind windAt(vec3 d) {
+    return Wind(textureLod(uWind, equirectUv(d), 0.0), smoothstep(0.25, 0.75, abs(2.0 * stage(d) - 1.0)));
+  }
+  float cloudMap(vec2 uv, float lod, Wind w) {
+    float c = w.melt < 1.0 ? textureLod(uCloudMap, uv + w.from.xy, lod).r : 0.0;
+    return w.melt > 0.0 ? mix(c, textureLod(uCloudMap, uv + w.from.zw, lod).r, w.melt) : c;
+  }
+
   // Lightning: storms flicker, each 200 km cell on its own schedule. It's inside the
   // cloud: what shows is the cloud around it lit up, in the shape of its own lumps
-  float lightning(vec3 dir, float px) {
+  float lightning(vec3 dir, float px, Wind w) {
     vec3 at = dir * R, cell = floor(at / 200.0);
     float own = hash13(cell), beat = uTime * 1.3 + own * 17.0;
     float slot = floor(beat), f = fract(beat);
@@ -222,7 +242,7 @@ export const skyChunk = /* glsl */ `
     float r2 = dot(q, q);
     if (r2 > 9000.0) return 0.0;
     // Only great storms have it
-    float storm = smoothstep(0.22, 0.50, textureLod(uCloudMap, cloudUv(c), log2(39.2 / cloudMapPixel())).r);
+    float storm = smoothstep(0.22, 0.50, cloudMap(cloudUv(c), log2(39.2 / cloudMapPixel()), w));
     float lumps = textureLod(uNoise, at / 71.0, log2(max(px * 1.8, 1.0))).g;
     lumps = 0.6 * lumps + 0.4 * textureLod(uNoise, at / 27.0 + lumps * 0.5, log2(max(px * 4.7, 1.0))).g;
     lumps = smoothstep(0.34, 0.66, lumps);

@@ -4,6 +4,7 @@ import { SITES } from './sites.js';
 import { createGpu, createNoise } from './gpu.js';
 import { blueNoise, BLUE_SIZE } from './blue-noise.js';
 import { createSea } from './sea.js';
+import { createWind } from './wind.js';
 import { createLighthouses } from './lighthouses.js';
 import { createTraffic } from './traffic.js';
 import {
@@ -51,7 +52,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uK: u(0), uAlt: u(0), uFrame: u(new THREE.Matrix3()), uSun: u(new THREE.Vector3()),
     uTime: u(0), uCamRot: u(new THREE.Matrix3()), uTan: u(new THREE.Vector2()),
     uJitter: u(new THREE.Vector2()), uResolution: u(new THREE.Vector2()), uCloudSize: u(new THREE.Vector2()), uFrameIndex: u(0),
-    uPixel: u(0.001), uAirDensity: u(1), uAirAbove: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uNoise: u(createNoise(gpu)), uBlue: u(blue),
+    uPixel: u(0.001), uAirDensity: u(1), uAirAbove: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uWind: u(null), uStage: u(0), uNoise: u(createNoise(gpu)), uBlue: u(blue),
   };
 
   // --- shadow maps: three cascades sharing one texture ---
@@ -82,6 +83,7 @@ export function createPipeline(renderer, maps, level = 2) {
     ...shared, uGDist: u(null), uSteps: u(cloudSteps), uNightMap: u(maps.night),
   });
   const sea = createSea(gpu, shared, level);
+  const wind = createWind(gpu, shared);
   const lighthouses = createLighthouses(shared);
   const traffic = createTraffic(shared);
   const canAdd = () => type === HalfFloatType || renderer.extensions.has('EXT_float_blend'); // lights are added to a texture
@@ -474,6 +476,7 @@ export function createPipeline(renderer, maps, level = 2) {
     // The day sky drowns the stars, unless we're above it. The last of the sky, as the world closes, is full of them.
     shared.uStars.value = Math.max(1 - smoothstep(view.sunAltitude, -16, -4), smoothstep(view.altitude, 30, 120),
       6 * smoothstep(view.bend, 0.35, 0.8));
+    wind.update(time, offline || frame.still);
     draw(panorama, sky);
 
     const cu = composite.uniforms;

@@ -148,28 +148,41 @@ export const compositeFragment = /* glsl */ `
   // How thick the weather is, 0 to 1: the map, with billows finer than it can
   // hold carved into the thinner parts. Nearer by, just what we'd fly between
   float solidity(float px) { return 1.0 - smoothstep(0.35, 1.7, px); }
-  float weather(vec3 d, float px, float lod) {
-    float c = textureLod(uCloudMap, cloudUv(d), lod).r;
-    if (c < 0.02) return 0.0;
-    float solid = solidity(px);
-    float near = solid > 0.0 ? billows(d, c, px) : 0.0;
-    if (solid >= 1.0) return near;
-    vec3 q = d * R;
-    vec4 mean = textureLod(uNoise, vec3(0.5), 7.0);
-    vec4 big = textureLod(uNoise, q / 96.0, log2(max(px * 1.33, 1.0))) - mean;
-    vec4 small = textureLod(uNoise, q / 23.0 + big.a * 0.3, log2(max(px * 5.6, 1.0))) - mean;
-    float n = big.g * 0.75 + big.b * 0.35 + small.g * 0.40 + small.b * 0.2;
-    float close = 1.0 - smoothstep(0.4, 2.0, px);
-    if (close > 0.0) {
-      vec4 tiny = textureLod(uNoise, q / 5.3 + small.a * 0.5, log2(max(px * 24.0, 1.0))) - mean;
-      n += (big.g * 0.35 + small.g * 0.35 + tiny.g * 0.45 + tiny.b * 0.25) * close;
+  float weather(vec3 d, float px, float lod, Wind w) {
+    vec2 uv = cloudUv(d);
+    // The billows go with it: along the ground, per turn of the map
+    vec3 east = vec3(d.z, 0.0, -d.x) * 2.0 * PI, north = (vec3(0.0, 1.0, 0.0) - d * d.y) * PI / max(length(d.xz), 0.1);
+    float solid = solidity(px), sum = 0.0;
+    for (int i = 0; i < 2 * uOne; i++) {
+      float share = i == 0 ? 1.0 - w.melt : w.melt;
+      vec2 off = i == 0 ? w.from.xy : w.from.zw;
+      if (share <= 0.0) continue;
+      float c = textureLod(uCloudMap, uv + off, lod).r;
+      if (c < 0.02) continue;
+      vec3 from = d + east * off.x + north * off.y;
+      float near = solid > 0.0 ? billows(from, c, px) : 0.0;
+      if (solid < 1.0) {
+        vec3 q = from * R;
+        vec4 mean = textureLod(uNoise, vec3(0.5), 7.0);
+        vec4 big = textureLod(uNoise, q / 96.0, log2(max(px * 1.33, 1.0))) - mean;
+        vec4 small = textureLod(uNoise, q / 23.0 + big.a * 0.3, log2(max(px * 5.6, 1.0))) - mean;
+        float n = big.g * 0.75 + big.b * 0.35 + small.g * 0.40 + small.b * 0.2;
+        float close = 1.0 - smoothstep(0.4, 2.0, px);
+        if (close > 0.0) {
+          vec4 tiny = textureLod(uNoise, q / 5.3 + small.a * 0.5, log2(max(px * 24.0, 1.0))) - mean;
+          n += (big.g * 0.35 + small.g * 0.35 + tiny.g * 0.45 + tiny.b * 0.25) * close;
+        }
+        near = mix(clamp(c + n * smoothstep(0.02, 0.22, c) * (1.0 - 0.88 * smoothstep(0.28, 0.62, c)), 0.0, 1.0), near, solid);
+      }
+      sum += near * share;
     }
-    return mix(clamp(c + n * smoothstep(0.02, 0.22, c) * (1.0 - 0.88 * smoothstep(0.28, 0.62, c)), 0.0, 1.0), near, solid);
+    return sum;
   }
 
   vec4 flatClouds(vec3 d, float px, float far) {
+    Wind w = windAt(d);
     float lod = log2(max(px / cloudMapPixel(), 0.001));
-    float c = weather(d, px, lod);
+    float c = weather(d, px, lod, w);
     if (c <= 0.0) return vec4(0.0);
     float mu = dot(d, uSun), day = dayAmount(mu), light = max(mu, 0.0);
     // Clouds have hard edges, once we're near enough to see them
@@ -179,10 +192,10 @@ export const compositeFragment = /* glsl */ `
     vec3 side = uSun - d * mu;
     float sn = max(length(side), 1e-3), wide = max(px * 1.6, 5.0), s = mix(wide, max(px * 1.6, 0.9), solidity(px));
     side /= sn;
-    float slope = (weather(normalize(d + side * s / R), px, lod) - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
+    float slope = (weather(normalize(d + side * s / R), px, lod, w) - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
       float lit = (max(mu, 0.02) - slope * sn) * steep;
-      float beyond = textureLod(uCloudMap, cloudUv(normalize(d + side * wide * 4.0 / R)), lod + 1.5).r;
+      float beyond = cloudMap(cloudUv(normalize(d + side * wide * 4.0 / R)), lod + 1.5, w);
       float shade = smoothstep(-0.10, 0.25, (beyond - c) * 13.0 / (wide * 4.0) - max(mu, 0.0) / sn);
       light = mix(light, max(lit, 0.0), 0.75) * (1.0 - 0.55 * shade);
     }
@@ -199,12 +212,12 @@ export const compositeFragment = /* glsl */ `
     // Towns shine through what's thin, and are drawn brighter than life from space, as below
     if (mu < 0.10) color += townGlow(d) * mix(1.0, 0.30, smoothstep(0.15, 0.80, c)) * (1.0 - smoothstep(-0.10, 0.10, mu))
       * mix(1.0, 3.0, smoothstep(0.0, 3.0, log2(max(px, 0.01))));
-    color += vec3(0.7, 0.8, 1.0) * lightning(d, px) * 2.4 * cover * (1.0 - day);
+    color += vec3(0.7, 0.8, 1.0) * lightning(d, px, w) * 2.4 * cover * (1.0 - day);
     return vec4(color, cover);
   }
 
   // How much sun gets through the deck to a point below it
-  float cloudShadow(Place g, float px) {
+  float cloudShadow(Place g, float px, Wind w) {
     if (g.h > CLOUD_HI) return 1.0;
     cloudPixel = px;
     float mu = max(dot(g.dir, uSun), 0.12);
@@ -213,7 +226,7 @@ export const compositeFragment = /* glsl */ `
       float h = mix(4.6, 6.4, float(i));
       if (h < g.h) continue;
       vec3 q = g.dir * R + uSun * ((h - g.h) / mu);
-      d += cloudDensity(normalize(q), h, false, 0.0);
+      d += cloudDensity(normalize(q), h, false, 0.0, w);
     }
     return mix(0.22, 1.0, exp(-d * 1.6));
   }
@@ -945,7 +958,7 @@ export const compositeFragment = /* glsl */ `
         vec3 ext = sR + sM * 1.1;
         float mu = dot(g.dir, uSun);
         vec3 sun = sunTransmittance(mu, h);
-        float sh = shafts && t < 260.0 && h < CLOUD_LO + 1.0 && sun.r > 1e-4 ? cloudShadow(g, 0.5) : 1.0;
+        float sh = shafts && t < 260.0 && h < CLOUD_LO + 1.0 && sun.r > 1e-4 ? cloudShadow(g, 0.5, STILL) : 1.0;
         vec3 source = SUN * (sun * sh * (sR * phaseR + sM * phaseM)
           + (sR + sM) * (0.035 * mix(sun, vec3(dayAmount(mu)), 0.4) * (0.5 + 0.5 * sh)
                          + vec3(0.0035, 0.0050, 0.0080)));
@@ -1062,7 +1075,7 @@ export const compositeFragment = /* glsl */ `
       float mu = dot(g.dir, uSun), px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
       vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h);
       if (direct.r > 1e-4) {
-        direct *= mix(1.0, cloudShadow(g, px), smoothstep(0.0, 0.05, dayAmount(mu)));
+        direct *= mix(1.0, cloudShadow(g, px, windAt(g.dir)), smoothstep(0.0, 0.05, dayAmount(mu)));
         if (tEnd < 400.0) direct *= castShadow(afloat ? p + g.up * 0.0004 : p, up);
       }
       vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
