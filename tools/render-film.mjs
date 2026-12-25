@@ -100,7 +100,7 @@ function prepare() {
     card.height = canvas.height;
     ctx.drawImage(canvas, 0, 0);
     // The words, timed as the page times them
-    for (const [from, to, text] of I.CAPTIONS) write(text, ramp(t, from, from + 1.2) * (1 - ramp(t, to, to + 1.2)), 0.036, 0.5, 0.87);
+    for (const [from, to, text, aside] of I.CAPTIONS) write(text, ramp(t, from, from + 1.2) * (1 - ramp(t, to, to + 1.2)), 0.036, ...(aside ? [0.765, 0.265] : [0.5, 0.87]));
     write('Inverted Earth', ramp(t, 0.3, 1.2) * (1 - ramp(t, 2.6, 4)), 0.105, 0.5, 0.53);
     const end = ramp(t, I.END, I.END + 1.4) * (1 - ramp(t, I.DURATION - 1.2, I.DURATION - 0.1));
     const plain = { shadow: false };

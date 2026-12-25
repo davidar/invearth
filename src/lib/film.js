@@ -38,11 +38,11 @@ export const CAPTIONS = [
   [3.5, 9.5, 'The Earth, as you know it.'],
   [38.5, 45.6, 'The ground falls away from you, over the horizon, forever.'],
   [47.4, 52.6, 'Now imagine it didn’t.'],
-  [75.5, 81.5, 'Straight up, it is still yesterday.'],
+  [75.5, 81.5, 'Straight up, it is still yesterday.', true], // the lantern's in the way: written on the night beside it
   [84.2, 90, 'And someone has left a light on.'],
   [125.4, 132, 'There are no stars here. Only cities.'],
   [142, 148, 'From here, everywhere is down.'],
-  [207, 214.5, 'Straight up, it is already tomorrow.'],
+  [208.8, 215, 'Straight up, it is already tomorrow.'],
 ];
 
 /** A curve through [time, value] keys with no jolts: continuous acceleration */
@@ -304,6 +304,7 @@ export function sampleFilm(time, view) {
   const line = CAPTIONS.find(([start, end]) => t >= start && t < end);
   return {
     caption: line?.[2] ?? '',
+    aside: Boolean(line?.[3]),
     fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST - 3.8, LAST - 0.1)),
     ended: t > END,
     // How uneasy the birds are, and for how long they have been

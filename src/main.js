@@ -192,8 +192,11 @@ async function init() {
   // ---- interface ----
 
   const caption = $('caption');
-  function say(text) {
-    if (text) caption.textContent = text;
+  function say(text, aside = false) {
+    if (text) {
+      caption.textContent = text;
+      caption.classList.toggle('aside', aside);
+    }
     caption.classList.toggle('on', Boolean(text));
   }
   /** The place we're going to, across the dark */
@@ -412,7 +415,7 @@ async function init() {
       } else {
         const now = sampleFilm(filmTime, view);
         fade = now.fade;
-        say(now.caption);
+        say(now.caption, now.aside);
         $('end').classList.toggle('on', now.ended);
         birds.startle(now.alarm, now.unease);
         if (!offline) for (const ahead of [1, 2.5, 5]) look(filmTime + ahead);
