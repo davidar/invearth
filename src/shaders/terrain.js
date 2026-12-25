@@ -95,7 +95,8 @@ export const terrainFragment = /* glsl */ `
     vec3 r1 = cross(dy, n), r2 = cross(n, dx);
     float det = dot(dx, r1);
     vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
-    return normalize(abs(det) * n - g);
+    vec3 b = abs(det) * n - g;
+    return dot(b, b) > 0.0 ? normalize(b) : n;   // from close to, great tiles are too coarse for differences
   }
 
   void main() {
@@ -132,12 +133,12 @@ export const terrainFragment = /* glsl */ `
     float water = slope.b * (1.0 - smoothstep(0.02, 0.05, sand * (1.0 - slope.b * 0.6)));
     // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
     float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
-    // The mesh is coarser than the coast. Where it climbs out of the water that's the shore:
-    // what the photograph has there, surf and all, belongs at its foot
+    // The mesh is coarser than the coast. Where it climbs out of the sea that's the shore:
+    // what the photograph has there, surf and all, belongs at its foot. (Rivers may well be steep)
     vec3 facet = cross(dFdx(vRel), dFdy(vRel));
     vec2 across = dFdx(vUv), along = dFdy(vUv);
     vec2 uphill = vec2(along.y * dFdx(vHeight) - across.y * dFdy(vHeight), across.x * dFdy(vHeight) - along.x * dFdx(vHeight)) * sign(across.x * along.y - across.y * along.x);
-    float ashore = smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
+    float ashore = min(slope.a / max(slope.b, 0.004), 1.0) * smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
     water *= 1.0 - ashore;
     if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
     if (ashore * slope.b > 0.01) {

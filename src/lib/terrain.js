@@ -487,7 +487,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         const { x, z } = local;
         let from = tile;
         while (!from.photo) from = from.parent;
-        const plots = from.plots ?? [3, 0, from.peak];
+        const { plots } = from;
+        if (!plots) continue; // too coarse to tell
         const across = Math.sqrt(plots.length / 3);
         const n = across / 2 ** (tile.z - from.z); // of its squares, along our side
         const [i0, j0] = [(tile.x * n) % across, (tile.y * n) % across];
@@ -634,9 +635,10 @@ function createShadowMaterial(shared) {
       ${liftChunk}
       in vec2 aHeight;
       void main() {
-        // Straight up from the tile's own frame is close enough at this scale
+        // Straight up from the tile's own frame is close enough at this scale. While a tile melts out
+        // of its parent, ground that is going to be higher mustn't shade itself as it is
         vec3 q = (modelMatrix * vec4(position, 1.0)).xyz;
-        q += normalize(q + vec3(0.0, R, 0.0)) * lift(max(aHeight.x, -0.0025));
+        q += normalize(q + vec3(0.0, R, 0.0)) * lift(max(min(aHeight.x, aHeight.y), -0.0025));
         gl_Position = projectionMatrix * viewMatrix * vec4(bendPoint(q), 1.0);
       }
     `,

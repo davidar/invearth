@@ -38,7 +38,7 @@ self.onmessage = async ({ data: job }) => {
         (job.finer && !heights?.some((h) => h > 0.5) ? patchwork(job.finer) : heights)),
       job.water && loadVectors(job.water.url).then((tile) => waterMask(tile, job.water, job.patch ? FINE : DEM)).catch(() => null),
     ]);
-    const tile = build(job, satellite, elevation, job.coast && await coast(job.coast).catch(() => null), mapped);
+    const tile = await build(job, satellite, elevation, mapped);
     const photo = satellite && unpack(satellite);
     const buffers = new Set();
     for (const a of [photo?.data, tile.positions, tile.heights, tile.slope, tile.grid, tile.base, tile.plots]) if (a) buffers.add(a.buffer);
@@ -176,7 +176,7 @@ function coast({ key, urls, spacing }) {
   return field;
 }
 
-function build({ z, x, y, patch, coast: around }, satellite, elevation, field, share) {
+async function build({ z, x, y, patch, coast: around }, satellite, elevation, share) {
   const count = 2 ** z;
   const latAt = (row) => Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / count))) / DEG;
   const lonAt = (col) => (col / count) * 360 - 180;
@@ -228,6 +228,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, s
     else if (h <= 3 && z >= 11) water[i] = b - r > 12 ? 1 : 0;
   }
   if (!patch) {
+    const field = around && water.includes(1) ? await coast(around).catch(() => null) : null;
     const near = z >= 11 ? offshore(water, n, spacing) : null;
     const rim = Math.max(60, spacing * 3);
     for (let j = 0; j < n; j++) {
@@ -296,7 +297,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, s
       write(k * 4, 128 - (level ? 0 : (east / len) * 127));
       write(k * 4 + 1, 128 - (level ? 0 : (north / len) * 127));
       write(k * 4 + 2, wet * 255);
-      write(k * 4 + 3, 255);
+      write(k * 4 + 3, water[k] * 255); // the sea, not just any water
     }
   }
 

@@ -243,7 +243,9 @@ export function createSea(gpu, shared, level) {
       const heading = Math.atan2(f.z, f.x);
       const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.hypot(camera.aspect, 1));
       const all = flat < Math.sin(half + 0.12);
-      const spread = all ? Math.PI : Math.asin(Math.min(1, Math.sin(half) / flat)) + Math.PI / WEDGES + 0.03;
+      // Waves push it sideways, which from close by is a lot
+      const spare = 0.03 + Math.min(0.5, 0.0015 / altitude);
+      const spread = all ? Math.PI : Math.asin(Math.min(1, Math.sin(half) / flat)) + Math.PI / WEDGES + spare;
       for (const mesh of group.children) {
         const d = Math.abs(((mesh.userData.angle - heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
         mesh.visible = d < spread;

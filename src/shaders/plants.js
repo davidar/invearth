@@ -17,19 +17,20 @@ export const mapVertex = /* glsl */ `
   }
 `;
 export const mapFragment = /* glsl */ `
+  ${wavesChunk}
   uniform sampler2D uSatellite;
   uniform sampler2D uSlope;
   uniform vec3 uWindow;
   in vec2 vUv;
   in float vHeight;
-  layout(location = 0) out vec4 outGround;   // height in m, slant, water. Half floats: hence from near where we are
+  layout(location = 0) out vec4 outGround;   // height in m, how it climbs, land. Half floats: hence from near where we are
   layout(location = 1) out vec4 outColor;
   void main() {
     vec4 slope = texture(uSlope, vUv);
     vec2 s = (slope.rg * 255.0 - 128.0) / 127.0;
     float up = sqrt(max(1.0 - dot(s, s), 0.02));
-    vec2 real = s / up / 3.0;            // stored at three times life
-    outGround = vec4(vHeight, length(real), slope.b, 1.0);
+    vec2 real = s / up / 3.0;            // stored at three times life, and leaning downhill
+    outGround = vec4(vHeight, toGround(vec2(-real.x, real.y)), max(1.0 - 1.7 * slope.b, 0.0));
     outColor = vec4(sqrt(texture(uSatellite, uWindow.xy + vUv * uWindow.z).rgb), 1.0);
   }
 `;
@@ -40,7 +41,7 @@ export const mapFragment = /* glsl */ `
 const growthChunk = /* glsl */ `
   float lightOf(vec3 c) { return dot(c, vec3(0.25, 0.6, 0.15)); }
   float greenOf(vec3 c) { return (c.g - 0.5 * (c.r + c.b)) / (c.g + 0.004); }
-  bool isLand(vec4 ground) { return ground.a > 0.5 && ground.b <= 0.3 && ground.r >= 2.0; }
+  bool isLand(vec4 ground) { return ground.a > 0.5 && ground.r >= 2.0; }
   float bushChance(vec3 c, float slant) {
     return smoothstep(0.07, 0.20, greenOf(c)) * (1.0 - smoothstep(0.050, 0.095, lightOf(c))) * (1.0 - smoothstep(0.7, 1.3, slant));
   }
@@ -83,8 +84,8 @@ const plantChunk = /* glsl */ `
   // goes by this, or bushes would grow and shrink as we pass
   vec2 onMap(vec2 at) { return at - aBlock.xy + aBlock.zw * uCell; }
 
-  // Where a plant stands and what it's like. Returns false if nothing grows.
-  bool grow(out vec3 foot, out vec3 size, out vec3 color, out float seed) {
+  // Where a plant stands, how the ground climbs there, and what it's like. Returns false if nothing grows.
+  bool grow(out vec3 foot, out vec2 climb, out vec3 size, out vec3 color, out float seed) {
     ivec2 cell = ivec2(gl_InstanceID % BLOCK, gl_InstanceID / BLOCK % BLOCK), id = ivec2(aBlock.zw) + cell;
     vec2 at = aBlock.xy + (vec2(cell) + 0.5 + 0.9 * (vec2(hash(id, 1), hash(id, 2)) - 0.5)) * uCell;
     seed = hash(id, 3);
@@ -107,11 +108,13 @@ const plantChunk = /* glsl */ `
     c *= c;
     ground.r += fine ? uMapFrom.x : uMapFrom.y;
     if (!isLand(ground)) return false;
+    climb = ground.gb * liftSlope(ground.r * 0.001);
+    float slant = length(ground.gb);
 #ifdef GRASS
     // Grass, rank or grazed, where it's green or straw-coloured and not too steep
     vec2 world = vec2(id) * uCell;
     float rank = textureLod(uNoise, vec3(world, 0.03) / 0.062, 0.0).g * 0.6 + textureLod(uNoise, vec3(world, 0.01) / 0.019, 0.0).g * 0.5;
-    if (hash(id, 4) * 0.8 > grassChance(c, ground.g, rank)) return false;
+    if (hash(id, 4) * 0.8 > grassChance(c, slant, rank)) return false;
     float grown = (0.5 + 0.8 * hash(id, 5)) * mix(0.6, 1.35, smoothstep(0.35, 0.85, rank));
     float near = 1.0 - smoothstep(0.034, 0.048, away);
     size = vec3(vec2(mix(0.62, 0.40, near), mix(0.46, 0.34, near)) * grown, 0.0).xyx;
@@ -121,14 +124,14 @@ const plantChunk = /* glsl */ `
     color = mix(color, c * 0.72, smoothstep(0.10, 0.24, away));
     return true;
 #endif
-    if (hash(id, 4) > bushChance(c, ground.g)) return false;
+    if (hash(id, 4) > bushChance(c, slant)) return false;
     vec2 wave = sin(onMap(at) * vec2(21.0, 17.0));
     float big = hash(id, 5);
     big = 0.55 + 0.75 * big * big;
     float wide = uCell * 1000.0 * big * 1.05;
-    float tall = mix(2.0, 3.6, 0.5 + 0.5 * wave.x * wave.y) * (0.7 + 0.5 * big) * (1.0 - 0.45 * smoothstep(0.2, 0.8, ground.g));
+    float tall = mix(2.0, 3.6, 0.5 + 0.5 * wave.x * wave.y) * (0.7 + 0.5 * big) * (1.0 - 0.45 * smoothstep(0.2, 0.8, slant));
     size = vec3(wide, max(tall, wide * 0.66), wide * (0.8 + 0.4 * hash(id, 6)));
-    foot = vec3(at, lift((ground.r - 0.25 - ground.g * wide * 0.4) * 0.001));
+    foot = vec3(at, lift((ground.r - 0.25 - slant * wide * 0.1) * 0.001));
     // The photograph has the canopy's own shade in it; leaves are lighter
     vec3 tint = mix(vec3(0.062, 0.100, 0.034), vec3(0.128, 0.138, 0.058), hash(id, 7));
     tint = mix(tint, vec3(0.185, 0.200, 0.142), step(0.84, hash(id, 8)));
@@ -147,6 +150,10 @@ const plantChunk = /* glsl */ `
     p.xz = vec2(p.x * c - p.z * s, p.x * s + p.z * c);
     return p;
   }
+
+  // Foliage hangs down to the ground all round. Set level into a slope, a bush would show its dark
+  // foot to whoever looks up at it
+  float hang(float high) { return mix(1.0, 0.3, clamp(high, 0.0, 1.0)); }
 `;
 
 export const plantVertex = /* glsl */ `
@@ -163,8 +170,9 @@ export const plantVertex = /* glsl */ `
   out float vHigh;
   void main() {
     vec3 foot, size, color;
+    vec2 climb;
     float seed;
-    if (!grow(foot, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (!grow(foot, climb, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vec3 p = pose(position, seed);
     // Wind leans on the crowns
     vec2 spot = onMap(foot.xy);
@@ -189,9 +197,11 @@ export const plantVertex = /* glsl */ `
     vTwig = aTwig;
     vSeed = seed;
     vec3 n = normalize(pose(normal, seed) / size);
-    n.xz = fromGround(n.xz);
-    vNormal = n;
     vHigh = clamp(m.y / size.y, 0.0, 1.0);
+    climb *= hang(vHigh);
+    m.y += dot(climb, m.xz);
+    n.xz = fromGround(n.xz - climb * n.y);
+    vNormal = n;
 #ifdef GRASS
     vHigh = mix(vHigh, 0.85, smoothstep(0.06, 0.18, length(foot.xy)));   // from afar, or they'd be dark specks
 #endif
@@ -279,9 +289,11 @@ export const plantShadowVertex = /* glsl */ `
   ${plantChunk}
   void main() {
     vec3 foot, size, color;
+    vec2 climb;
     float seed;
-    if (!grow(foot, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (!grow(foot, climb, size, color, seed)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vec3 m = pose(position, seed) * size * 0.86;
+    m.y += dot(climb, m.xz) * hang(position.y);
     gl_Position = projectionMatrix * viewMatrix * vec4(bendArc(fromGround(foot.xy + m.xz * 0.001), foot.z + m.y * 0.001), 1.0);
   }
 `;

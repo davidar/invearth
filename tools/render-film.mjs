@@ -126,7 +126,7 @@ const to = Math.min(duration, Number(process.env.TO ?? duration));
 const stretches = [];
 for (let a = from; a < to - 1e-6; a += STRETCH) {
   const b = Math.min(to, a + STRETCH);
-  stretches.push({ a, b, file: path.join(work, `film-${size}-${rate}-level${LEVEL}-${MOMENTS}-${String(a).padStart(3, '0')}.mkv`) });
+  stretches.push({ a, b, file: path.join(work, `film-${size}-${rate}-level${LEVEL}-${MOMENTS}-${String(a).padStart(3, '0')}-${b}.mkv`) });
 }
 const queue = stretches.filter(({ file }) => !existsSync(file));
 const total = queue.reduce((sum, { a, b }) => sum + b - a, 0);

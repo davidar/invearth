@@ -114,17 +114,14 @@ async function init() {
     keepAwake();
   }
   // Phones would dim their screens in the middle of the film
-  let lock = null;
-  async function keepAwake() {
-    lock?.release();
-    lock = mode === 'film' ? await navigator.wakeLock?.request('screen').catch(() => null) : null;
+  let lock = null; // the promise of one
+  function keepAwake() {
+    lock?.then((held) => held?.release());
+    lock = mode === 'film' && !paused ? navigator.wakeLock?.request('screen').catch(() => null) : null;
   }
   /** To go dark for a jump, from as dark as it is already */
-  function dim() {
-    if (isOver() || jump?.dark) return 1;
-    if (jump?.go) return jump.t;
-    return jump ? 0.35 * (1 - smoothstep(jump.t, 0, 1.2)) : 0;
-  }
+  let seen = 1; // how bright the last frame was
+  const dim = () => 0.35 * (1 - seen);
   function playFilm(from = 0) {
     timelapse = false;
     bendTo = null;
@@ -141,7 +138,7 @@ async function init() {
     score.pause(on);
     recorder.pause(on);
     body.classList.toggle('paused', on);
-    if (!on) keepAwake(); // or a phone that has been elsewhere meanwhile would dim
+    keepAwake(); // again, as a phone that has been elsewhere has forgotten about it
     wake();
   }
   const isOver = () => mode === 'film' && filmTime > END;
@@ -171,6 +168,7 @@ async function init() {
     else if (!bendChosen) { view.bend = 1; bendTo = null; }
     hover = { alt: p.alt, above: p.above };
     stand();
+    if (controls.fit()) hover.alt = view.altitude; // links can ask for what's past the middle
     view.fov = p.fov ?? view.wide;
     controls.stop();
   }
@@ -440,6 +438,7 @@ async function init() {
       if (!offline) view.fov += (view.wide - view.fov) * (1 - Math.exp(-dt * 1.5));
       if (timelapse) view.sun.applyAxisAngle(new THREE.Vector3(0, 1, 0), -dt * 0.09);
       updateReadout(moving || velocity.bend);
+      if (!jump && !offline) fade = Math.min(1, seen + dt * 1.5); // we may have left the film while it was dark
     }
     if (jump) {
       jump.t += dt;
@@ -458,6 +457,7 @@ async function init() {
         if (jump.t > 1.2) jump = null;
       }
     }
+    seen = fade;
     body.classList.toggle('dark', Boolean(jump?.go ?? jump?.dark));
 
     let height = ground(view.dir);
