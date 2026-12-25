@@ -124,6 +124,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     while (k < 3 && tile.rough[k] * shared.uExag.value < off) k++;
     return k;
   }
+  /** Is some of a tile on a map? One on the far side of the world is just as far east and south of us as one here */
+  function isOn(tile, covers) {
+    const { x, y, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
+    return y > -R && covers(x, z, tile.size / 2);
+  }
   const coarsen = (tile, k) => tile.mesh.geometry.setDrawRange(weaves[k].start, weaves[k].count);
 
   const splitsAt = (tile) => tile.size * split * (tile.site ? SITE_SPLIT / SPLIT : 1);
@@ -444,9 +449,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     survey(mapView, vertexShader, fragmentShader, covers, render) {
       const shown = [];
       for (const tile of drawn) {
+        if (!tile.photoSet || !isOn(tile, covers)) continue;
         const { mesh } = tile;
-        const { x, z } = local.setFromMatrixPosition(mesh.matrixWorld);
-        if (!tile.photoSet || !covers(x, z, tile.size / 2)) continue;
         mesh.userData.chart ??= new THREE.ShaderMaterial({
           glslVersion: THREE.GLSL3, vertexShader, fragmentShader, depthTest: false, side: THREE.DoubleSide,
           uniforms: { ...mesh.material.uniforms, uGround: ground.uGround, uWaveShift: ground.uWaveShift, uMapView: mapView },
@@ -473,8 +477,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
      */
     eachPlot(covers, visit) {
       for (const tile of drawn) {
-        const { x, z } = local.setFromMatrixPosition(tile.mesh.matrixWorld);
-        if (!covers(x, z, tile.size / 2)) continue;
+        if (!isOn(tile, covers)) continue;
+        const { x, z } = local;
         let from = tile;
         while (!from.photo) from = from.parent;
         const plots = from.plots ?? [3, 0, from.peak];
