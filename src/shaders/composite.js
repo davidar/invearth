@@ -395,20 +395,22 @@ export const compositeFragment = /* glsl */ `
       // Only the lowest air is misty. And the higher we are the larger than life:
       // a slow star, turning on the sea
       float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 7.0 * smoothstep(1.5, 24.0, t));
-      // Right over our heads it dazzles; but not when it comes straight at us. We see
-      // the shafts in it there, the mist blowing through, and every drop
-      float close = sin2 * sin2 * exp(-t * t / 0.00022);
-      // paler than the lamp, for against the dark a dim warm light looks like dust
-      vec3 tint = mix(LAMP, vec3(0.84, 0.86, 0.88), 0.62 * min(close * 1.6, 1.0));
+      // Right over our heads we see the shafts in it, the mist blowing through, and every drop.
+      // It's cooler than the lamp there, for a dim warm light against the dark looks like dust
+      float close = sin2 * sin2 * exp(-t * t / 0.00022), over_ = min(close * 1.6, 1.0);
+      vec3 tint = mix(LAMP, vec3(0.62, 0.80, 1.0), 0.85 * max(over_, min(1.6 * sin2 * exp(-t * t / 0.0035), 1.0)));
       if (close > 0.01) {
         float shaft = textureLod(uNoise, (at - b.xyz * dot(at, b.xyz) * 0.94) / 0.0052, 0.0).a;
         float wisp = textureLod(uNoise, (at - vec3(0.7, 0.12, 0.25) * 0.0011 * uTime) / 0.0125, 0.0).r;
-        mist *= mix(1.0, clamp(3.4 * (shaft - 0.34), 0.0, 2.0) * smoothstep(0.18, 0.80, wisp) * 1.7, min(close * 1.6, 1.0));
+        mist *= mix(1.0, (0.45 + 0.9 * smoothstep(0.34, 0.70, shaft)) * (0.6 + 0.6 * smoothstep(0.18, 0.80, wisp)), over_);
         sum += tint * b.w * spray(at, rd, t, pixel) * exp(-q * 0.8) * part * close * 5200.0;
       }
-      murk *= 1.0 + 5.0 * close;
+      murk *= 1.0 + 1.6 * close;
       murk *= 1.0 - 0.62 * smoothstep(0.35, 0.80, -c) * smoothstep(0.0, 0.34, sin2);
-      sum += tint * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
+      // Standing beside it we have all of it before us as far as the eye reaches, crowded into the last
+      // few degrees. So it has to be gone sooner for us, or it ends like a tube of neon
+      float reach = min(0.45 + 1.1 * length(side), 3.0) + 0.07 * t;
+      sum += tint * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / reach) * murk;
     }
     return sum * 0.00042;
   }
@@ -437,11 +439,12 @@ export const compositeFragment = /* glsl */ `
           + glint * (6.0 * rays + 0.9 * exp(-off / (size * 3.0)) + 0.16 * exp(-off / (size * 16.0))));
         continue;
       }
-      // From high up it never quite goes out: the star we steer by
-      float star = smoothstep(2.0, 14.0, d), glint = max(uLampGlint[i], 0.30 * star);
-      float size = max(LENS * 0.8 / d, pixel * mix(0.8, 1.1, star));
+      // Until we're beside it, it never quite goes out: the star we steer by
+      float star = smoothstep(2.0, 14.0, d), glint = max(uLampGlint[i], 0.30 * smoothstep(0.3, 4.0, d));
+      float away = smoothstep(0.4, 3.0, d), size = max(LENS * 0.8 / d, max(pixel * mix(0.8, 1.1, star), 0.0012 * away));
       float wide = 0.05 * exp(-off / 0.018) + 0.010 * exp(-off / 0.09);
-      sum += LAMP * glint * (mix(90.0 * exp(-off * off / (size * size)), 14.0 * farLamp(off, size), star) + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
+      sum += LAMP * glint * (mix(90.0, 14.0, star) * exp(-off * off / (size * size)) + away * (1.7 * exp(-off / (size * 2.6)) + 0.5 * exp(-off / (size * 7.0)))
+        + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
     }
     return sum;
   }
@@ -714,7 +717,7 @@ export const compositeFragment = /* glsl */ `
       vec3 lamps = min(light, 0.10) * mix(albedo * 5.0 + 0.10, vec3(1.0), smoothstep(0.004, 0.02, px)) + max(light - 0.10, 0.0);
       real = (pale ? vec3(1.0, 0.74, 0.43) : vec3(1.0, 0.45, 0.12)) * lamps * 6.0;
       // Villages don't get to outshine lighthouses, and from high up country roads are dark
-      real *= mix(1.0, mix(0.36, 0.05, smoothstep(0.035, 0.070, px)), (1.0 - smoothstep(0.0, 0.12, l)) * smoothstep(0.0012, 0.005, px));
+      real *= mix(1.0, mix(0.20, 0.05, smoothstep(0.035, 0.070, px)), (1.0 - smoothstep(0.0, 0.12, l)) * smoothstep(0.0012, 0.005, px));
     }
     if (l < 0.006) return real * known;
     vec3 lamp = mix(vec3(1.0, 0.50, 0.16), vec3(1.0, 0.82, 0.55), smoothstep(0.1, 0.8, l));

@@ -45,7 +45,8 @@ export const lightVertex = /* glsl */ `
     float beat = fract(uTime / aHabit.z + aHabit.x * 71.0) * aHabit.z;
     float flash = exp(-pow((beat - 0.08) / 0.05, 2.0)) + exp(-pow((beat - 0.26) / 0.05, 2.0));
     float glow = night * aHabit.w * (0.10 + 1.5 * flash);
-    glow *= mix(5.0, 1.0, smoothstep(60.0, 1500.0, d));
+    // From further off they'd pass for stars, and there are none in here
+    glow *= mix(5.0, 1.0, smoothstep(60.0, 300.0, d)) * (1.0 - smoothstep(80.0, 500.0, d));
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
     float hidden = within(uGDist, uv, uResolution).r;
@@ -66,7 +67,8 @@ export const shipLightVertex = /* glsl */ `
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
     float hidden = within(uGDist, uv, uResolution).r;
     if (aGlow.r + aGlow.g <= 0.0 || gl_Position.w <= 0.0 || (hidden > 0.0 && hidden < d * 0.995 - 0.03)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    shine(aGlow / (1.0 + d * 0.05), 0.75 * clamp(1.4 / d, 1.0, 4.0));
+    // Nor may a ship outshine a lighthouse
+    shine(aGlow / (1.0 + d * (0.25 + 0.02 * d)), 0.75 * clamp(1.4 / d, 1.0, 4.0));
   }
 `;
 export const lightFragment = /* glsl */ `
