@@ -390,16 +390,21 @@ export const taaFragment = /* glsl */ `
     // take longer over it, and ask the neighbours what they have found: more of them the more there is to be
     // found around here, or there'd be a line where that begins
     float chance = 0.0;
+    vec3 a1 = m1 * 9.0, a2 = m2;    // of all around here, near and a little further off
     if (uChance.y > 0.0 && t < 30.0) {
       float a = 6.2832 * dither();
       for (int i = 0; i < 8; i++) {
         a += 2.39996;
         vec2 away = vec2(cos(a), 0.6 * sin(a)) * (2.2 + 0.4 * float(i));
-        mirrors += float(noted(texelFetch(uCurrent, clamp(ip + ivec2(round(away)), ivec2(0), ivec2(uResolution) - 1), 0).a));
+        vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(round(away)), ivec2(0), ivec2(uResolution) - 1), 0);
+        vec3 q = squash(s.rgb);
+        a1 += q; a2 += q * q;
+        mirrors += float(noted(s.a));
       }
       chance = min(smoothstep(0.0, 4.5, mirrors) + 2.0 * share, 1.0) * smoothstep(0.02, 0.15, t);
       now = mix(now, m1, uChance.x * chance);
     }
+    a1 /= 17.0;
 
     vec3 rd = viewRay(vUv + uJitter * 0.5);
     vec3 was;
@@ -439,7 +444,13 @@ export const taaFragment = /* glsl */ `
       vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
       // If all nine happen to have found the same in the water, that's no reason to forget what we knew,
       // or there'd be black specks all over the sea
-      old = mix(old, clamp(old, m1 - slack, m1 + slack), 1.0 - uChance.y * chance);
+      vec3 held = clamp(old, m1 - slack, m1 + slack);
+      if (chance > 0.0) {
+        // But when a lighthouse's beam sweeps over it, all of it changes at once
+        slack = 1.5 * sqrt(max(a2 / 17.0 - a1 * a1, 0.0)) + 0.08 * a1;
+        held = mix(held, clamp(old, a1 - slack, a1 + slack), uChance.y * chance);
+      }
+      old = held;
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
       soft = max(h.a, 0.0) + 0.4 * dot(f, 1.0 - f);
@@ -447,6 +458,7 @@ export const taaFragment = /* glsl */ `
       fresh = max(fresh, uFresh) * (1.0 - uChance.z * chance);
       // Birds are gone before we know them. Forget them just as fast, or they'd trail a faint shadow
       if (alive || left) { fresh = 0.75; soft = 0.0; }
+      if (left && !alive) now = mix(now, a1, chance);   // what's mirrored takes many to tell
       fresh = mix(1.0, fresh, known);
       soft *= (1.0 - fresh) * (1.0 - 0.15 * chance);
       result = mix(old, now, fresh);

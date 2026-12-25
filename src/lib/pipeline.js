@@ -506,7 +506,7 @@ export function createPipeline(renderer, maps, level = 2) {
     tu.uHistory.value = old.texture;
     tu.uFresh.value = blend ? 0.3 : 0;
     if (!composite.uniforms.uMirror.value) tu.uChance.value.set(0, 0, 0);
-    else if (blend) tu.uChance.value.set(0, 0.98, 0.92);
+    else if (blend) tu.uChance.value.set(0, 0.98, 0.7);
     else tu.uChance.value.set(0.9, 0.85, 0.45);
     draw(taa, write);
     last?.sky.dispose();

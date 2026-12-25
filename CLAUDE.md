@@ -44,7 +44,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    all or nothing at an edge, and edges shimmer
    - What water mirrors of the land is one random ray per pixel and frame. Where there's much of it
      around, the filter takes longer over it and shares between neighbours (`uChance`). Such pixels are
-     marked in the last bit of their distance (`note()`)
+     marked in the last bit of their distance (`note()`). What it knew must still fit in with all that's
+     around, or a beam sweeping over water would light it too late, and too long
    - Close by, leaves uncover each other all the time. So it knows how far away things were a frame ago
      (`uBefore`: `buffers.lit` is there twice) and only believes what was at the same distance
    - Birds have a negative distance, and leave -100 in the history's alpha: nothing of them is kept
