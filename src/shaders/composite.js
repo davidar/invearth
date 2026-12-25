@@ -156,8 +156,6 @@ export const compositeFragment = /* glsl */ `
   float solidity(float px) { return 1.0 - smoothstep(0.35, 1.7, px); }
   float weather(vec3 d, float px, float lod, Wind w) {
     vec2 uv = cloudUv(d);
-    // The billows go with it: along the ground, per turn of the map
-    vec3 east = vec3(d.z, 0.0, -d.x) * 2.0 * PI, north = (vec3(0.0, 1.0, 0.0) - d * d.y) * PI / max(length(d.xz), 0.1);
     float solid = solidity(px), sum = 0.0;
     for (int i = 0; i < 2 * uOne; i++) {
       float share = i == 0 ? 1.0 - w.melt : w.melt;
@@ -165,7 +163,8 @@ export const compositeFragment = /* glsl */ `
       if (share <= 0.0) continue;
       float c = textureLod(uCloudMap, uv + off, lod).r;
       if (c < 0.02) continue;
-      vec3 from = d + east * off.x + north * off.y;
+      // The billows go with it: east and north along the ground, per turn of the map
+      vec3 from = d + vec3(d.z, 0.0, -d.x) * (2.0 * PI * off.x) + (vec3(0.0, 1.0, 0.0) - d * d.y) * (PI * off.y / max(length(d.xz), 0.1));
       float near = solid > 0.0 ? billows(from, c, px) : 0.0;
       if (solid < 1.0) {
         vec3 q = from * R;
@@ -185,24 +184,30 @@ export const compositeFragment = /* glsl */ `
     return sum;
   }
 
+  // Along the ground towards the sun, and how far that way we look to see whether they rise
+  vec3 sunward(vec3 d, float mu) {
+    vec3 side = uSun - d * mu;
+    return side / max(length(side), 1e-3);
+  }
+  float relief(float px) { return mix(max(px * 1.6, 5.0), max(px * 1.6, 0.9), solidity(px)); }
+
   // Colour and cover; or just how thick, for what lies in their shade
   vec4 flatClouds(vec3 d, float px, float far, bool shade) {
     Wind w = windAt(d);
     float lod = log2(max(px / cloudMapPixel(), 0.001));
-    float mu = dot(d, uSun), day = dayAmount(mu), light = max(mu, 0.0);
-    // Clouds have hard edges, once we're near enough to see them
-    float close = 1.0 - smoothstep(0.4, 2.0, px);
+    float mu = dot(d, uSun);
     // Relief: bright towards the light, and in the shade of whatever rises there
-    vec3 side = uSun - d * mu;
-    float sn = max(length(side), 1e-3), wide = max(px * 1.6, 5.0), s = mix(wide, max(px * 1.6, 0.9), solidity(px));
-    side /= sn;
     float c = 0.0, next = 0.0;
     for (int i = 0; i < 2 * uOne; i++) {
-      next = weather(i == 0 ? d : normalize(d + side * s / R), px, lod, w);
+      next = weather(i == 0 ? d : normalize(d + sunward(d, mu) * relief(px) / R), px, lod, w);
       if (i > 0) break;
       c = next;
       if (shade || c <= 0.0) return vec4(c);
     }
+    vec3 side = sunward(d, mu);
+    float day = dayAmount(mu), light = max(mu, 0.0), sn = sqrt(max(1.0 - mu * mu, 1e-6)), wide = max(px * 1.6, 5.0), s = relief(px);
+    // Clouds have hard edges, once we're near enough to see them
+    float close = 1.0 - smoothstep(0.4, 2.0, px);
     float cover = 1.0 - exp(-mix(5.0, 15.0, close) * pow(c, mix(1.9, 2.8, close)));
     float slope = (next - c) * mix(9.0, 5.0, close) / s, steep = 1.0 / sqrt(1.0 + slope * slope);
     if (day > 0.0) {
@@ -522,6 +527,11 @@ export const compositeFragment = /* glsl */ `
     return min(vec2(foam, slick), 1.0);
   }
 
+  // What water or glass reflects: where a ray goes from there, what of the sky is in its colour, and what share
+  // of all we see that is. What stands in front of that sky is looked for at the very end, for both in one
+  // place: until then too much would have to be kept in mind, and that makes the whole shader slower
+  struct Mirror { vec3 ray, sky; float much; };
+
   // What stands by the water shows in it, upside down: follow the reflected ray
   // through the picture until it passes behind something. xy: where, z: how surely
   vec3 reflection(vec3 p, vec3 r, float t) {
@@ -549,93 +559,19 @@ export const compositeFragment = /* glsl */ `
   }
 
   const vec3 OTWAY = vec3(-0.62606, -0.62738, -0.46307), ALBERNAZ = vec3(0.65958, 0.63635, 0.40002);
-  // direct: the sun's light, open: the same out of the shade, lamps: the lighthouses'. mirror: where in the picture it
-  // reflects something, and how much of that is to be added
-  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, vec3 direct, vec3 open, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float pixel, out vec3 mirror) {
-    mirror = vec3(0.0);
+  // sun: its light, shade: how much of that gets here, lamps: the lighthouses' light. What this
+  // does is in such an order that as little as possible has to be kept for later
+  vec3 shadeSea(vec3 photo, float depth, vec2 drift, float height, vec3 sun, float shade, vec3 lamps, Place g, vec3 rd, float t, float pixel, inout Mirror mirror) {
     float mu = dot(g.dir, uSun);
-    vec3 L = toLocal(g, uSun);
     vec2 az = vec2(g.B.z, -g.B.x);
-    vec2 arc = az * g.a * R;
     // From below the camera, and on the map of the ground: what doesn't come along with us
     // goes by that
-    vec2 off = toGround(arc) - drift * 0.001, at = uGround.xy + off;
-
+    vec2 off = toGround(az * g.a * R) - drift * 0.001, at = uGround.xy + off;
     // How much sea this pixel covers: long along the view, narrow across
-    float graze = max(abs(dot(rd, g.up)), 0.004);
-    vec3 fwd = rd - g.up * dot(rd, g.up);
-    vec2 along = az * dot(fwd, g.T) + g.B.xz * dot(fwd, g.B);
-    along = length(along) > 1e-5 ? normalize(along) : vec2(1.0, 0.0);
-    vec2 dA = toGround(along) * t * pixel / graze;
-    vec2 dB = toGround(vec2(-along.y, along.x)) * t * pixel;
-    Waves w = waves(off, dA, dB);   // adds where we are by itself
-    float px = t * pixel / sqrt(graze);
-    // Cat's paws: wind is never even, and from high up that's all you see
-    float gust = 0.5;
-    for (int i = 0; i < 3 * uOne; i++) {
-      float size = i == 0 ? 9.7 : i == 1 ? 83.0 : 1400.0;
-      gust += (textureLod(uNoise, vec3(at.x, uTime * 0.02, at.y) / size, 0.0).a - 0.5) * 0.9 * (1.0 - smoothstep(0.02, 0.09, px / size));
-    }
-    gust = smoothstep(0.1, 0.9, gust);
+    float graze = max(abs(dot(rd, g.up)), 0.004), px = t * pixel / sqrt(graze);
     // Rivers and lakes: no swell gets there, only ripples
     bool inland = depth < 0.0;
-    if (inland) { depth = 3.0; w.slope *= 0.16; w.rough = w.rough * 0.10 - 0.0055; w.foam = 0.0; }
-    float calm = smoothstep(0.0, 2.5, depth);
-    w.slope *= mix(0.35, 1.0, calm);
-    w.rough = (w.rough + 0.0085) * mix(0.55, 1.45, gust);
-    // Where a big city meets the sea there's a harbour, and still water
-    float harbour = smoothstep(0.02, 0.25, pow(textureLod(uNightMap, equirectUv(g.dir), 2.0).r, 2.2)) * (1.0 - smoothstep(30.0, 90.0, t));
-    w.slope *= mix(1.0, 0.42, harbour);
-    w.rough *= mix(1.0, 0.24, harbour);
-    w.foam *= 1.0 - harbour;
-    vec2 wake = px < 0.02 ? wakes(at) * (1.0 - smoothstep(0.006, 0.02, px)) : vec2(0.0);
-    w.slope *= 1.0 - 0.75 * wake.y;
-    w.rough *= 1.0 - 0.6 * wake.y;
-
-    // Local axes: ground x, up, ground z
-    vec2 slope = fromGround(w.slope);
-    vec3 ex = g.T * az.x - g.B * az.y, ez = g.T * az.y + g.B * az.x;
-    vec3 n = normalize(g.up - ex * slope.x - ez * slope.y);
-    vec3 v = -rd;
-    float nv = dot(n, v);
-    if (nv < 0.03) { n = normalize(n + v * (0.03 - nv)); nv = 0.03; }
-
-    float near = 1.0 - smoothstep(60.0, 260.0, t);
-    vec3 dome = skyLight(g, g.up, 5.0, near);
-
-    // Reflection, softened by the waves too small to see
-    float sigma = sqrt(w.rough);
-    float fres = 0.02 + 0.98 * pow(max(1.0 - nv, 0.0), 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
-    vec3 r = reflect(rd, n);
-    r += g.up * (sigma * 0.55 + max(0.02 - dot(r, g.up), 0.0));
-    // Tilting a mirror turns what it shows by twice as much; the map of the sky
-    // has 0.7 degrees to a texel
-    vec3 mirrored = skyLight(g, normalize(r), clamp(log2(sigma * 164.0), 0.5, 5.5), near);
-    if (uMirror > 0 && t < 30.0 && fres > 0.03) {
-      // Every ripple tilts the mirror another way: lights are drawn out towards us
-      float a = 6.2832 * dither(), b = dither2();
-      vec2 tilt = vec2(cos(a), sin(a)) * sigma * 0.7 * sqrt(-log(1.0 - 0.96 * b));
-      vec3 m = reflect(rd, normalize(n + ex * tilt.x + ez * tilt.y));
-      // Those that would look down meet another wave, and bounce up again
-      m -= g.up * 2.0 * min(dot(m, g.up), 0.0);
-      mirror = reflection(p, m, t);
-      mirror.z *= 1.0 - smoothstep(18.0, 30.0, t);
-      mirrored *= 1.0 - mirror.z;
-      mirror.z *= fres;
-    }
-
-    // Glitter: how likely is a wave to be tilted just so
-    vec3 h = normalize(L + v);
-    float hu = max(dot(h, g.up), 1e-3);
-    vec2 need = -vec2(dot(h, ex), dot(h, ez)) / hu - slope;
-    float s2 = w.rough * 0.5 + 0.00025;
-    float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
-    float fh = 0.02 + 0.98 * pow(max(1.0 - max(dot(L, h), 0.0), 0.0), 5.0);
-    float hide = 1.0 / ((1.0 + 0.6 * sigma / max(dot(v, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
-    // Across the world it would paint every cloudless coast in metal, above all overhead
-    hide *= mix(1.0, mix(0.16, 0.03, clamp(uK * R, 0.0, 1.0)), smoothstep(700.0, 5000.0, t));
-    vec3 glitter = direct * fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0)
-                 * smoothstep(-0.02, 0.04, mu);
+    if (inland) depth = 3.0;
 
     // The water itself. Where it washes over the shore it's dark on Flores, whose stones are black
     if (depth == 0.0) photo *= mix(0.36, 1.0, smoothstep(3.0, 9.0, distance(g.dir, ALBERNAZ) * R));
@@ -643,7 +579,7 @@ export const compositeFragment = /* glsl */ `
     // Coral seas are turquoise, and so is the water below both our lighthouses. Harbours
     // far from the equator aren't, whatever the haze in the photograph makes of them
     float warm = max(1.0 - smoothstep(0.50, 0.62, abs(g.dir.y)), 1.0 - smoothstep(30.0, 70.0, min(distance(g.dir, OTWAY), distance(g.dir, ALBERNAZ)) * R));
-    float bright = smoothstep(0.055, 0.20, min(photo.r, photo.b));
+    float pale = min(photo.r, photo.b), bright = smoothstep(0.055, 0.20, pale);
     float lagoon = smoothstep(0.12, 0.40, (photo.g - photo.r) / (photo.g + photo.r + 0.01)) * warm;
     float offing = smoothstep(9.0, 17.5, depth);
     float churned = bright * (1.0 - lagoon) * (1.0 - offing);
@@ -669,21 +605,40 @@ export const compositeFragment = /* glsl */ `
     // Every river and lake has a colour of its own, which the photograph knows: milky, brown or black.
     // Much of what's grey in it is the sky of that day, and we have our own
     if (inland) {
-      tint = (photo - 0.6 * min(photo.r, photo.b)) / (1.0 + 0.8 * photo.g);
+      tint = (photo - 0.6 * pale) / (1.0 + 0.8 * photo.g);
       tint.g = max(tint.g, 0.5 * (tint.r + tint.b) * (1.0 - smoothstep(0.04, 0.12, photo.r))); // black, not purple
       deep *= 0.2;
     }
     vec3 body = nightly(max(tint * 0.85, deep), mu, t);
-    vec3 color = body / PI * mix(open, direct, 0.78) * max(mu, 0.0) + body * dome;
-    // Sun through the crests
-    float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
-    color += direct * vec3(0.004, 0.050, 0.042) * thin * calm;
-    color = mix(color, mirrored, fres) + glitter;
-    color += lamps * (body + 0.06);
+
+    // Its surface: waves
+    vec3 fwd = rd - g.up * dot(rd, g.up);
+    vec2 along = az * dot(fwd, g.T) + g.B.xz * dot(fwd, g.B);
+    along = length(along) > 1e-5 ? normalize(along) : vec2(1.0, 0.0);
+    Waves w = waves(off, toGround(along) * t * pixel / graze, toGround(vec2(-along.y, along.x)) * t * pixel);   // adds where we are by itself
+    // Cat's paws: wind is never even, and from high up that's all you see
+    float gust = 0.5;
+    for (int i = 0; i < 3 * uOne; i++) {
+      float size = i == 0 ? 9.7 : i == 1 ? 83.0 : 1400.0;
+      gust += (textureLod(uNoise, vec3(at.x, uTime * 0.02, at.y) / size, 0.0).a - 0.5) * 0.9 * (1.0 - smoothstep(0.02, 0.09, px / size));
+    }
+    gust = smoothstep(0.1, 0.9, gust);
+    if (inland) { w.slope *= 0.16; w.rough = w.rough * 0.10 - 0.0055; w.foam = 0.0; }
+    float calm = smoothstep(0.0, 2.5, depth);
+    w.slope *= mix(0.35, 1.0, calm);
+    w.rough = (w.rough + 0.0085) * mix(0.55, 1.45, gust);
+    // Where a big city meets the sea there's a harbour, and still water
+    float harbour = smoothstep(0.02, 0.25, pow(textureLod(uNightMap, equirectUv(g.dir), 2.0).r, 2.2)) * (1.0 - smoothstep(30.0, 90.0, t));
+    w.slope *= mix(1.0, 0.42, harbour);
+    w.rough *= mix(1.0, 0.24, harbour);
+    w.foam *= 1.0 - harbour;
+    vec2 wake = px < 0.02 ? wakes(at) * (1.0 - smoothstep(0.006, 0.02, px)) : vec2(0.0);
+    w.slope *= 1.0 - 0.75 * wake.y;
+    w.rough *= 1.0 - 0.6 * wake.y;
 
     // White water: crests that have broken, and surf wherever the photograph has it
     float reachIn = inland ? 0.0 : 1.0 - smoothstep(9.0, 16.0, depth);
-    float surf = smoothstep(0.055, 0.42, min(photo.r, photo.b)) * reachIn;
+    float surf = smoothstep(0.055, 0.42, pale) * reachIn;
     if (surf > 0.01 || (depth < 6.0 && !inland)) {
       float swellIn = depth * 0.62 + 2.0 * textureLod(uNoise, vec3(at.x / 0.23, uTime * 0.01, at.y / 0.23), 0.0).a * 3.0;
       float roller = pow(0.5 + 0.5 * sin(swellIn + uTime * 0.62), 3.0);
@@ -691,20 +646,63 @@ export const compositeFragment = /* glsl */ `
       surf = surf * (0.52 + 0.62 * roller) + (1.0 - smoothstep(0.0, 1.2 + 1.5 * roller, depth + ragged * 1.6 - 0.4)) * (0.30 + 0.35 * ragged)
         * (1.0 - smoothstep(0.015, 0.07, px));
     }
-    if (inland) surf = smoothstep(0.20, 0.62, min(photo.r, photo.b)); // rapids
-    surf += wake.x;
-    float amount = clamp(w.foam * 1.1 * calm + surf, 0.0, 1.0);
+    if (inland) surf = smoothstep(0.20, 0.62, pale); // rapids
+    float amount = clamp(w.foam * 1.1 * calm + surf + wake.x, 0.0, 1.0), cover = 0.0, fresh = 0.0;
     if (amount > 0.01) {
       float detail = 1.0 - smoothstep(0.0025, 0.012, px);
       // The powers make both cover the same share of the water
-      float cover = mix(0.70 * amount * amount * amount, detail > 0.0 ? lace(at, pow(amount, 0.65), px) : 0.0, detail);
-      // Fresh foam is white; as it thins, the water shows through
-      vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g)));
-      vec3 foam = white / PI * direct * max(dot(normalize(n + g.up), L), 0.0) + white * dome;
-      color = mix(color, foam + white / PI * lamps, cover);
-      mirror.z *= 1.0 - cover;
+      cover = mix(0.70 * amount * amount * amount, detail > 0.0 ? lace(at, pow(amount, 0.65), px) : 0.0, detail);
+      fresh = smoothstep(0.35, 0.95, cover * (0.55 + 0.9 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, at.y) / 0.021, log2(max(px * 6100.0, 1.0))).g));
     }
-    return color;
+
+    // Local axes: ground x, up, ground z
+    vec3 L = toLocal(g, uSun);
+    vec2 slope = fromGround(w.slope);
+    vec3 ex = g.T * az.x - g.B * az.y, ez = g.T * az.y + g.B * az.x;
+    vec3 n = normalize(g.up - ex * slope.x - ez * slope.y);
+    float nv = -dot(n, rd);
+    if (nv < 0.03) { n = normalize(n - rd * (0.03 - nv)); nv = 0.03; }
+    float sigma = sqrt(w.rough);
+    float fres = 0.02 + 0.98 * pow(max(1.0 - nv, 0.0), 5.0 * exp(-2.69 * sigma)) / (1.0 + 22.7 * pow(sigma, 1.5));
+
+    // Glitter: how likely is a wave to be tilted just so
+    vec3 h = normalize(L - rd);
+    float hu = max(dot(h, g.up), 1e-3);
+    vec2 need = -vec2(dot(h, ex), dot(h, ez)) / hu - slope;
+    float s2 = w.rough * 0.5 + 0.00025;
+    float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
+    float fh = 0.02 + 0.98 * pow(max(1.0 - max(dot(L, h), 0.0), 0.0), 5.0);
+    float hide = 1.0 / ((1.0 + 0.6 * sigma / max(-dot(rd, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
+    // Across the world it would paint every cloudless coast in metal, above all overhead
+    hide *= mix(1.0, mix(0.16, 0.03, clamp(uK * R, 0.0, 1.0)), smoothstep(700.0, 5000.0, t));
+    float glitter = fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0) * smoothstep(-0.02, 0.04, mu);
+    // Sun through the crests
+    float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
+    // Fresh foam is white; as it thins, the water shows through. All that isn't foam comes below
+    float clear = 1.0 - cover;
+    vec3 white = mix(vec3(0.30, 0.47, 0.47), vec3(0.74, 0.79, 0.80), fresh) * cover;
+    vec3 color = white / PI * (sun * shade * max(dot(normalize(n + g.up), L), 0.0) + lamps)
+      + clear * (sun * ((body / PI * mix(1.0, shade, 0.78) * max(mu, 0.0) + shade * thin * calm * vec3(0.004, 0.050, 0.042)) * (1.0 - fres) + glitter * shade) + lamps * (body + 0.06));
+
+    // Reflection, softened by the waves too small to see
+    vec3 r = reflect(rd, n);
+    r += g.up * (sigma * 0.55 + max(0.02 - dot(r, g.up), 0.0));
+    if (uMirror > 0 && t < 30.0 && fres > 0.03) {
+      // Every ripple tilts the mirror another way: lights are drawn out towards us
+      float a = 6.2832 * dither(), b = dither2();
+      vec2 tilt = vec2(cos(a), sin(a)) * sigma * 0.7 * sqrt(-log(1.0 - 0.96 * b));
+      vec3 m = reflect(rd, normalize(n + ex * tilt.x + ez * tilt.y));
+      // Those that would look down meet another wave, and bounce up again
+      m -= g.up * 2.0 * min(dot(m, g.up), 0.0);
+      mirror.ray = m;
+      mirror.much = fres * clear;
+    }
+    float near = 1.0 - smoothstep(60.0, 260.0, t);
+    color += (body * (1.0 - fres) * clear + white) * skyLight(g, g.up, 5.0, near);
+    // Tilting a mirror turns what it shows by twice as much; the map of the sky
+    // has 0.7 degrees to a texel
+    mirror.sky = skyLight(g, normalize(r), clamp(log2(sigma * 164.0), 0.5, 5.5), near);
+    return color + mirror.sky * fres * clear;
   }
 
   // ---- ground ----
@@ -804,56 +802,43 @@ export const compositeFragment = /* glsl */ `
     return clamp(1.0 - 3.2 * hidden / float(uAround), 0.12, 1.0);
   }
 
-  vec3 shadeGround(vec3 albedo, vec4 surface, float glow, float street, vec3 direct, vec3 lamps, Place g, vec3 rd, vec3 p, float t, float px, out vec3 mirror) {
-    mirror = vec3(0.0);
-    vec3 nE = normalize(surface.xyz);
-    float mu = dot(g.dir, uSun);
+  // lamp: its own light if it's something built, and else what we know of the street lights there. seen: how much of
+  // the sky it sees
+  vec3 shadeGround(vec3 albedo, vec4 surface, float lamp, float seen, vec3 direct, vec3 lamps, Place g, vec3 rd, float t, float px, inout Mirror mirror) {
+    vec3 n = normalize(surface.xyz);
+    // How it faces the sun and the sky, and how the sun stands to the way we look
+    float mu = dot(g.dir, uSun), facing = dot(n, uSun), open = 0.5 + 0.5 * dot(n, g.dir), across = dot(rd, toLocal(g, uSun));
+    n = toLocal(g, n);
     albedo = nightly(albedo, mu, t);
-    vec3 L = toLocal(g, uSun);
-    vec3 n = toLocal(g, nE);
     float birds = step(4.5, surface.w), glass = step(3.5, surface.w) - birds, leaves = step(2.5, surface.w) - glass - birds;
-
-    vec3 lit = vec3(max(dot(nE, uSun), 0.0));
-    // Leaves let some light through, which turns it yellow-green
-    if (leaves > 0.5) lit = lit * 0.75 + vec3(0.72, 1.30, 0.40) * (0.17 * max(0.35 + dot(nE, uSun), 0.0) + 0.70 * pow(max(dot(rd, L), 0.0), 3.0));
-    if (birds > 0.5) lit = lit * 0.75 + 0.25 * max(0.35 + dot(nE, uSun), 0.0) + 0.35 * pow(max(dot(rd, L), 0.0), 4.0);
-
     float near = 1.0 - smoothstep(60.0, 260.0, t);
-    float open = 0.5 + 0.5 * dot(nE, g.dir);
+    vec3 color = vec3(0.0);
+    if (glass > 0.5) {
+      // A lantern's panes are clear, those of towers are coated
+      float coated = step(surface.w, 3.85);
+      float f = mix(0.05, 0.26, coated) + mix(0.95, 0.74, coated) * pow(max(1.0 - max(dot(n, -rd), 0.0), 0.0), 5.0);
+      vec3 r = reflect(rd, n), mirrored = skyLight(g, r, 1.0, near);
+      if (coated > 0.5) {
+        // Low down they see each other, and what of that is in the picture we know
+        vec3 town = 0.17 * (direct * max(mu, 0.0) / PI * 0.7 + skyLight(g, g.up, 5.0, near));
+        mirrored = mix(town, mirrored, smoothstep(-0.05, 0.40, dot(r, g.up)));
+        if (uMirror > 0 && t < 5.0) mirror = Mirror(r, mirrored, f);
+      }
+      color = mirrored * f + direct * f * 30.0 * pow(clamp((facing - dot(n, rd)) * inversesqrt(max(2.0 - 2.0 * across, 1e-5)), 0.0, 1.0), 700.0);
+    }
     vec3 sky = skyLight(g, normalize(n + g.up * 0.6), 5.0, near) * open;
     // With the sun high up shade gets a fifth as much light as what's in the sun
     sky *= 1.0 + 0.9 * near * smoothstep(0.17, 0.50, mu);
     // Not all of it comes straight from the blue: things around throw some back
     sky = mix(sky, dot(sky, vec3(0.25, 0.60, 0.15)) * vec3(1.06, 1.0, 0.92), 0.35);
-    vec3 ground = (direct * max(mu, 0.0) / PI + skyLight(g, g.up, 5.0, near)) * 0.11 * (1.0 - open);
-    if (t < 20.0) {
-      // Far off the facets of the mesh are as large as what we look for. On a mountain they'd be all we find
-      float facets = step(surface.w, 0.005) * smoothstep(0.97, 0.80, dot(nE, g.dir)) * smoothstep(1.0, 4.0, t);
-      float seen = openness(p, n, t, 2.0 * uTan.y / uResolution.y, 0.08 + 0.5 * facets);
-      sky *= seen;
-      ground *= seen;
-    }
-    vec3 color = albedo * (direct * lit / PI + sky * (1.0 + 0.45 * leaves) + ground);
-    if (glass > 0.5) {
-      // A lantern's panes are clear, those of towers are coated
-      float coated = step(surface.w, 3.85);
-      float f = mix(0.05, 0.26, coated) + mix(0.95, 0.74, coated) * pow(max(1.0 - max(dot(n, -rd), 0.0), 0.0), 5.0);
-      vec3 h = normalize(L - rd), r = reflect(rd, n);
-      vec3 mirrored = skyLight(g, r, 1.0, near);
-      if (coated > 0.5) {
-        // Low down they see each other, and what of that is in the picture we know
-        vec3 town = 0.17 * (direct * max(mu, 0.0) / PI * 0.7 + skyLight(g, g.up, 5.0, near));
-        mirrored = mix(town, mirrored, smoothstep(-0.05, 0.40, dot(r, g.up)));
-        if (uMirror > 0 && t < 5.0) {
-          mirror = reflection(p + n * 0.0004, r, t);
-          mirrored *= 1.0 - mirror.z;
-          mirror.z *= f;
-        }
-      }
-      color = color * 0.5 + mirrored * f + direct * f * 30.0 * pow(max(dot(n, h), 0.0), 700.0);
-    }
-    color += albedo * glow + albedo / PI * lamps;
-    color += cityLights(g, albedo, px, street) * (1.0 - smoothstep(-0.06, 0.10, mu)) * step(surface.w, 1.5);
+    sky = seen * (sky * (1.0 + 0.45 * leaves) + (direct * max(mu, 0.0) / PI + skyLight(g, g.up, 5.0, near)) * 0.11 * (1.0 - open));
+    vec3 lit = vec3(max(facing, 0.0));
+    // Leaves let some light through, which turns it yellow-green
+    if (leaves > 0.5) lit = lit * 0.75 + vec3(0.72, 1.30, 0.40) * (0.17 * max(0.35 + facing, 0.0) + 0.70 * pow(max(across, 0.0), 3.0));
+    if (birds > 0.5) lit = lit * 0.75 + 0.25 * max(0.35 + facing, 0.0) + 0.35 * pow(max(across, 0.0), 4.0);
+    color += albedo * (sky + direct * lit / PI) * (1.0 - 0.5 * glass);
+    color += albedo * (surface.w > 1.5 ? lamp * 24.0 : 0.0) + albedo / PI * lamps;
+    color += cityLights(g, albedo, px, surface.w < 0.011 ? lamp : -1.0) * (1.0 - smoothstep(-0.06, 0.10, mu)) * step(surface.w, 1.5);
     return color;
   }
 
@@ -964,21 +949,21 @@ export const compositeFragment = /* glsl */ `
   }
 #endif
 
-  vec3 sunDisc(vec3 rd, vec3 L) {
-    float c = dot(rd, L);
+  vec3 sunDisc(vec3 rd) {
+    float c = dot(uFrame * rd, uSun);
     float d = acos(clamp(c, -1.0, 1.0));
     float disc = 1.0 - smoothstep(0.0070, 0.0085, d);
     return vec3(1.0, 0.93, 0.82) * (disc * 1600.0 + 5.0 * exp(-d * 60.0) + 0.5 * exp(-d * 11.0));
   }
 
-  // Air over [t0, t1]. mark is the distance of the volumetric cloud, whose
-  // light goes in between.
+  // Air over [t0, t1]. mark is the distance of the volumetric cloud: its light goes
+  // in between, and what's behind it only gets through as far as it lets it
   void march(vec3 rd, float t0, float t1, float warp, bool shafts,
              float mark, vec4 cloud, inout vec3 color) {
     float len = t1 - t0;
     vec3 light = vec3(0.0), trans = vec3(1.0);
-    vec3 cLight = vec3(0.0), cTrans = vec3(1.0);
     bool marked = mark <= t0;
+    if (marked) { light = cloud.rgb; trans *= cloud.a; }
     if (len > 0.0) {
       vec3 ro = vec3(0.0, uAlt, 0.0);
       float j = 0.25 + 0.5 * dither();
@@ -996,7 +981,7 @@ export const compositeFragment = /* glsl */ `
         float ds = (w - prev) * len;
         float t = t0 + mix(prev, w, j) * len;
         prev = w;
-        if (!marked && t > mark) { cLight = light; cTrans = trans; marked = true; }
+        if (!marked && t > mark) { light += trans * cloud.rgb; trans *= cloud.a; marked = true; }
         Place g = locate(ro + rd * t);
         if (g.a > PI) continue;
         float h = max(g.h, 0.0);
@@ -1015,9 +1000,8 @@ export const compositeFragment = /* glsl */ `
         trans *= a;
       }
     }
-    if (!marked) { cLight = light; cTrans = trans; }
-    // behind the cloud, the cloud, in front of it
-    color = cLight + cTrans * cloud.rgb + cloud.a * (light - cLight + trans * color);
+    if (!marked && mark < FAR) { light += trans * cloud.rgb; trans *= cloud.a; }
+    color = light + trans * color;
   }
 
   void main() {
@@ -1032,95 +1016,41 @@ export const compositeFragment = /* glsl */ `
     float tEnd = texelFetch(uGDist, ip, 0).r;
 #endif
     vec3 ro = vec3(0.0, uAlt, 0.0);
-    vec3 Lcam = transpose(uFrame) * uSun;
     vec3 color = vec3(0.0);
-    bool hit = false;
 
+    // First how far away whatever is here is, then the clouds, and only then what it is: a shader is as slow as
+    // it has things to keep in mind at any one moment
+    bool ground = false, afloat = false, hit = false;
 #ifndef PANORAMA
-    // First find out what's here: land, water, or both. Only then draw it, each in one place
-    // for all cases, or it takes much longer to compile
-    float water = 0.0, tLand = 0.0, depth = 18.0, glow = 0.0, street = 0.0;
-    vec3 photo = vec3(0.0);
-    vec4 surface = vec4(0.0), swell = vec4(0.0);
-    bool wading = false, icy = false, mirrors = false;
-    vec4 a = texelFetch(uGAlbedo, ip, 0);
-    vec4 n = texelFetch(uGNormal, ip, 0);
-    vec4 sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0) : vec4(0.0);
-    vec3 albedo = a.rgb * a.rgb;
     // Our map of the ground stops short of the poles. From outside we'd look in through the
     // hole and see the far side of the world from within
-    bool ground = tEnd > 0.0 && (uK > 0.0 || tEnd < firstHit(shell(rd.y, uAlt, -3.0)));
-    bool wet = ground && n.w <= 1.0 && n.w > 0.01;
+    ground = tEnd > 0.0 && (uK > 0.0 || tEnd < firstHit(shell(rd.y, uAlt, -3.0)));
     // Is there sea in front of whatever solid thing is there?
-    if (sea.w > 0.0 && (!ground || sea.w < tEnd)) {
-      hit = true;
-      swell = sea;
-      depth = !ground ? 18.0 : wet ? a.a * 18.0 : 0.0;
-      photo = wet || !ground ? (ground ? albedo : vec3(0.0)) : vec3(0.02, 0.10, 0.10);
-      water = 1.0;
-      wading = ground && !wet;
-      if (wading) {
-        // The shore shows through the first metre or so
-        tLand = tEnd;
-        surface = n;
-        water = 1.0 - exp(-(tEnd - sea.w) * 1000.0 * 0.9 - 0.12);
-      }
-      tEnd = sea.w;
-    } else if (ground) {
-      hit = true;
-      surface = n;
-      Place g = locate(ro + rd * tEnd);
-      float px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
-      depth = abs(a.a * 255.0 - 254.0) < 0.5 ? -1.0 : a.a * 18.0;
-      water = n.w;
-      if (n.w > 1.5) { glow = a.a * 24.0; water = 0.0; }
-      street = n.w < 0.011 ? a.a : -1.0;
-      // Ease into the globe's imagery so the edge of the terrain doesn't show
-      float edge = smoothstep(1300.0, 2200.0, tEnd);
-      if (edge > 0.0) {
-        float lod = log2(max(px / 9.8, 1.0));
-        vec2 uv = equirectUv(g.dir);
-        vec3 far = uHasMercator > 0.5 && abs(g.dir.y) < 0.99
-          ? calm(textureLod(uMercator, vec2(uv.x, mercY(g.dir.y)), lod).rgb) : textureLod(uMarble, uv, lod).rgb;
-        albedo = mix(albedo, far, edge);
-        water = mix(water, seaMask(far), edge);
-        depth = mix(depth, 18.0, edge);
-      }
-      icy = n.w < 1.5;
-      photo = albedo;
-    }
+    float tLand = tEnd;
+    float tSea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0).w : 0.0;
+    afloat = tSea > 0.0 && (!ground || tSea < tEnd);
+    if (afloat) tEnd = tSea;
+    hit = ground || afloat;
 #endif
     if (!hit) {
       // No terrain out there: the whole ball
       tEnd = firstHit(shell(rd.y, uAlt, 0.0));
-      if (tEnd < FAR) {
-        Place g = locate(ro + rd * tEnd);
-        hit = g.a <= PI * 1.00001;
-#ifdef PANORAMA
-        float mu = dot(g.dir, uSun);
-        if (hit) color = textureLod(uMarble, equirectUv(g.dir), 3.0).rgb * (SUN / PI * sunTransmittance(mu, 0.0) * max(mu, 0.0) + farSky(mu));
-#else
-        if (hit) {
-          vec3 rx = viewRay(vUv + vec2(1.0 / uResolution.x, 0.0));
-          vec3 ry = viewRay(vUv + vec2(0.0, 1.0 / uResolution.y));
-          float tx = firstHit(shell(rx.y, uAlt, 0.0)), ty = firstHit(shell(ry.y, uAlt, 0.0));
-          vec3 dx = tx < FAR ? locate(ro + rx * tx).dir : g.dir;
-          vec3 dy = ty < FAR ? locate(ro + ry * ty).dir : g.dir;
-          photo = albedo = globeAlbedo(g.dir, dx, dy);
-          water = seaMask(albedo);
-          surface = vec4(g.dir, 0.0);
-          icy = true;
-        }
-#endif
-      }
+      hit = tEnd < FAR && locate(ro + rd * tEnd).a <= PI * 1.00001;
       if (!hit) tEnd = FAR;
+#ifdef PANORAMA
+      else {
+        vec3 d = locate(ro + rd * tEnd).dir;
+        float mu = dot(d, uSun);
+        color = textureLod(uMarble, equirectUv(d), 3.0).rgb * (SUN / PI * sunTransmittance(mu, 0.0) * max(mu, 0.0) + farSky(mu));
+      }
+#endif
     }
 
     // The flat clouds beyond the void, those near us, and what they keep from the ground: all in one
     // loop, and before anything is drawn, so that weather() is written out only once
     vec2 deck = shell(rd.y, uAlt, CLOUD_MID);
-    float at[3] = float[3](deck.y, deck.x, hit ? tEnd : 0.0), shade = 1.0;
-    vec4 flatCloud[3];
+    float shade = 1.0;
+    uvec2 layer[2] = uvec2[2](uvec2(0u), uvec2(0u));   // two by two as half floats: they wait until all else is drawn
 #ifdef PANORAMA
     const int LAYERS = 2;
 #else
@@ -1128,8 +1058,7 @@ export const compositeFragment = /* glsl */ `
     float outside = smoothstep(0.0, 2.0, max(uAlt - CLOUD_HI, CLOUD_LO - uAlt));
 #endif
     for (int i = 0; i < LAYERS * uOne; i++) {
-      flatCloud[i] = vec4(0.0);
-      float t = at[i], far = 1.0;
+      float t = i == 0 ? deck.y : i == 1 ? deck.x : hit ? tEnd : 0.0, far = 1.0;
       if (t <= 0.0 || (i < 2 && t >= tEnd)) continue;
 #ifdef PANORAMA
       // Just under the deck a single cloud would fill the sky, and every reflection
@@ -1158,48 +1087,113 @@ export const compositeFragment = /* glsl */ `
         d = locate(ro + rd * t).dir;
       }
 #endif
-      flatCloud[i] = flatClouds(d, px, far, i == 2);
-      if (i == 2) shade = 1.0 - 0.78 * far * (1.0 - exp(-12.0 * pow(flatCloud[i].x, 3.0)));
+      vec4 cloud = flatClouds(d, px, far, i == 2);
+      if (i == 2) shade = 1.0 - 0.78 * far * (1.0 - exp(-12.0 * pow(cloud.x, 3.0)));
+      else layer[i] = uvec2(packHalf2x16(cloud.rg), packHalf2x16(cloud.ba));
     }
 
 #ifndef PANORAMA
+    float mark = 0.0;   // for the temporal filter: 1 where water mirrors something, -1 for birds
     if (hit) {
-      // The light that falls on it, sea or land
       vec3 p = ro + rd * tEnd;
       Place g = locate(p);
-      bool afloat = wading || water > 0.5;
       float mu = dot(g.dir, uSun), px = tEnd * pixel / sqrt(max(abs(dot(rd, g.up)), 0.03));
-      vec3 up = afloat ? g.up : toLocal(g, normalize(surface.xyz)), direct = SUN * sunTransmittance(mu, g.h), open = direct;
-      if (direct.r > 1e-4) {
-        Wind w = windAt(g.dir);
-        direct *= mix(1.0, min(cloudShadow(g, px, w), shade), smoothstep(0.0, 0.05, dayAmount(mu)));
-        open = direct;
-        if (tEnd < 400.0) {
-          // On a mountainside the facets of the mesh would cast shadows on each other. At the capes
-          // it's fine enough
-          float rough = surface.w == 0.0 ? smoothstep(0.10, 0.45, 1.0 - dot(up, g.up)) * smoothstep(1.6, 4.0, min(distance(p, uLamp[0].xyz), distance(p, uLamp[1].xyz))) : 0.0;
-          // Water passes light on sideways: a shadow on it is soft
-          direct *= castShadow(p + (afloat ? g.up * 0.0004 : up * rough * clamp(tEnd * 0.007, 0.002, 0.030)), up, afloat ? 0.022 * smoothstep(0.2, 2.5, tEnd) : 0.0);
+
+      // What's here: land, water, or both. Only then draw it, each in one place for all cases, or it
+      // takes much longer to compile
+      vec4 a = texelFetch(uGAlbedo, ip, 0), surface = texelFetch(uGNormal, ip, 0);
+      vec3 albedo = a.rgb * a.rgb;
+      float water = surface.w, depth = a.a * 18.0, lamp = 0.0;
+      bool wet = surface.w <= 1.0 && surface.w > 0.01, wading = afloat && ground && !wet, icy = false;
+      if (wading) {
+        // The shore shows through the first metre or so
+        depth = 0.0;
+        water = 1.0 - exp(-(tLand - tEnd) * 1000.0 * 0.9 - 0.12);
+      } else if (afloat) {
+        water = 1.0;
+        if (!ground) { albedo = vec3(0.0); depth = 18.0; }
+      } else if (ground) {
+        if (abs(a.a * 255.0 - 254.0) < 0.5) depth = -1.0;
+        if (surface.w > 1.5) water = 0.0;
+        lamp = a.a;
+        icy = surface.w < 1.5;
+        // Ease into the globe's imagery so the edge of the terrain doesn't show
+        float edge = smoothstep(1300.0, 2200.0, tEnd);
+        if (edge > 0.0) {
+          float lod = log2(max(px / 9.8, 1.0));
+          vec2 uv = equirectUv(g.dir);
+          vec3 far = uHasMercator > 0.5 && abs(g.dir.y) < 0.99
+            ? calm(textureLod(uMercator, vec2(uv.x, mercY(g.dir.y)), lod).rgb) : textureLod(uMarble, uv, lod).rgb;
+          albedo = mix(albedo, far, edge);
+          water = mix(water, seaMask(far), edge);
+          depth = mix(depth, 18.0, edge);
         }
+      } else {
+        vec3 rx = viewRay(vUv + vec2(1.0 / uResolution.x, 0.0));
+        vec3 ry = viewRay(vUv + vec2(0.0, 1.0 / uResolution.y));
+        float tx = firstHit(shell(rx.y, uAlt, 0.0)), ty = firstHit(shell(ry.y, uAlt, 0.0));
+        albedo = globeAlbedo(g.dir, tx < FAR ? locate(ro + rx * tx).dir : g.dir, ty < FAR ? locate(ro + ry * ty).dir : g.dir);
+        water = seaMask(albedo);
+        depth = 18.0;
+        surface = vec4(g.dir, 0.0);
+        icy = true;
       }
-      vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
-      if (icy) photo = albedo = polar(albedo, water, g.dir, px);
+      if (icy) albedo = polar(albedo, water, g.dir, px);
+
+      if (ground && !afloat && surface.w > 4.5) mark = -1.0;
+
+      // How much of the sky it sees. Far off the facets of the mesh are as large as what we look for. On a
+      // mountain they'd be all we find
+      bool level = wading || water > 0.5;
+      float seen = 1.0;
+      if (tLand < 20.0 && ground && (wading || !level)) {
+        float facets = step(surface.w, 0.005) * smoothstep(0.97, 0.80, dot(normalize(surface.xyz), g.dir)) * smoothstep(1.0, 4.0, tLand);
+        seen = openness(ro + rd * tLand, toLocal(g, normalize(surface.xyz)), tLand, pixel, 0.08 + 0.5 * facets);
+      }
+
+      // The light that falls on it
+      vec3 sun = SUN * sunTransmittance(mu, g.h);
+      bool sunny = sun.r > 1e-4;
+      if (sunny) {
+        Wind w = windAt(g.dir);
+        sun *= mix(1.0, min(cloudShadow(g, px, w), shade), smoothstep(0.0, 0.05, dayAmount(mu)));
+      }
+      vec3 up = level ? g.up : toLocal(g, normalize(surface.xyz));
+      float sunlit = 1.0;
+      if (sunny && tEnd < 400.0) {
+        // On a mountainside the facets of the mesh would cast shadows on each other. At the capes
+        // it's fine enough
+        float rough = surface.w == 0.0 ? smoothstep(0.10, 0.45, 1.0 - dot(up, g.up)) * smoothstep(1.6, 4.0, min(distance(p, uLamp[0].xyz), distance(p, uLamp[1].xyz))) : 0.0;
+        // Water passes light on sideways: a shadow on it is soft
+        sunlit = castShadow(p + (level ? g.up * 0.0004 : up * rough * clamp(tEnd * 0.007, 0.002, 0.030)), up, level ? 0.022 * smoothstep(0.2, 2.5, tEnd) : 0.0);
+      }
+      vec3 lamps = lampLight(p, up);
+      Mirror mirror = Mirror(vec3(0.0), vec3(0.0), 0.0);
       if (water > 0.01) {
-        color = shadeSea(photo, depth, swell.xy, swell.z, direct, open, lamps, g, rd, p, tEnd, pixel, mirror);
-        mirrors = mirror.z > 0.0;
+        vec4 swell = afloat ? texelFetch(uSea, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
+        color = shadeSea(wading ? vec3(0.02, 0.10, 0.10) : albedo, depth, swell.xy, swell.z, sun, sunlit, lamps, g, rd, tEnd, pixel, mirror);
+        mirror.much *= water;
       }
       if (water < 0.99) {
-        if (wading) {
-          p = ro + rd * tLand;
-          g = locate(p);
-          albedo *= 0.5;
-        } else tLand = tEnd;
+        if (wading) albedo *= 0.5;
+        else tLand = tEnd;
+        // Where that is we know already, if we aren't wading, and which way it faces. But having it in mind while
+        // the sea is drawn costs more than finding out again
+        g = locate(ro + rd * tLand);
+        surface = ground ? texelFetch(uGNormal, ivec2(gl_FragCoord.xy), 0) : vec4(g.dir, 0.0);
         float share = water > 0.01 ? water : 0.0;
-        color = mix(shadeGround(albedo, surface, glow, street, direct, lamps, g, rd, p, tLand, px, glint), color, share);
-        mirror = mirror.z * share > 0.0 ? vec3(mirror.xy, mirror.z * share) : vec3(glint.xy, glint.z * (1.0 - share));
+        color = mix(shadeGround(albedo, surface, lamp, seen, sun * sunlit, lamps, g, rd, tLand, px, mirror), color, share);
       }
-      if (mirror.z > 0.0) color += glimpse(mirror.xy, pixel) * mirror.z;
-    } else color = stars(uFrame * rd) + sunDisc(rd, Lcam);
+      if (mirror.much > 0.0) {
+        // A wall begins a little out from itself, or it would find nothing else. Half way between the two rays is its normal
+        vec3 there = reflection(ro + rd * tEnd + normalize(mirror.ray - rd) * (water > 0.01 ? 0.0 : 0.0004), mirror.ray, tEnd);
+        there.z *= 1.0 - smoothstep(18.0, 30.0, tEnd);
+        if (there.z > 0.0) {
+          color += (glimpse(there.xy, pixel) - mirror.sky) * there.z * mirror.much;
+          if (water > 0.01) mark = 1.0;
+        }
+      }
+    } else color = stars(uFrame * rd) + sunDisc(rd);
 #endif
 
     // Where the ray is in air: k > 0 leaves a void between the roots, k < 0
@@ -1244,7 +1238,14 @@ export const compositeFragment = /* glsl */ `
 #else
     vec4 trail = vec4(0.0);
 #endif
-    color = mix(color, flatCloud[0].rgb, flatCloud[0].a);
+    vec4 deckFar = vec4(unpackHalf2x16(layer[0].x), unpackHalf2x16(layer[0].y)), deckNear = vec4(unpackHalf2x16(layer[1].x), unpackHalf2x16(layer[1].y));
+    color = mix(color, deckFar.rgb, deckFar.a);
+    // What's between the air at the far side and that near us, from back to front
+#ifndef PANORAMA
+    // The sun hangs in the hollow, in front of the far side
+    if (crossesVoid && hit) lights += sunDisc(rd) * smoothstep(500.0, 2200.0, tEnd) * dayAmount(dot(uFrame[1], uSun));
+#endif
+    vec4 between = vec4(mix(mix(lights, trail.rgb, trail.a), deckNear.rgb, deckNear.a), (1.0 - trail.a) * (1.0 - deckNear.a));
     // The air: at the far side of the void first, if we look across it, and then near us
     for (int i = crossesVoid ? 0 : 1; i < 2 * uOne; i++) {
       float t0 = 0.0, t1 = tEnd, warp = -1.0;
@@ -1252,13 +1253,7 @@ export const compositeFragment = /* glsl */ `
         t0 = air.y;
         if (locate(ro + rd * t0).a >= PI) continue;
       } else {
-#ifndef PANORAMA
-        // The sun hangs in the hollow, in front of the far side
-        if (crossesVoid && hit) color += sunDisc(rd, Lcam) * smoothstep(500.0, 2200.0, tEnd) * dayAmount(Lcam.y);
-#endif
-        color += lights;
-        color = mix(color, trail.rgb, trail.a);
-        color = mix(color, flatCloud[1].rgb, flatCloud[1].a);
+        color = between.rgb + color * between.a;
         if (crossesVoid) {
           t1 = max(air.x, 0.0);
           warp = 1.0;
@@ -1272,7 +1267,7 @@ export const compositeFragment = /* glsl */ `
           warp = uAlt < AIR_TOP && !hit ? 1.0 : 0.0;
         }
       }
-      march(rd, t0, t1, warp, i > 0, i > 0 ? cloudDist : FAR, i > 0 ? cloud : CLEAR, color);
+      march(rd, t0, t1, warp, i > 0, i > 0 ? cloudDist : FAR, cloud, color);
     }
 
 #ifndef PANORAMA
@@ -1280,10 +1275,10 @@ export const compositeFragment = /* glsl */ `
 #endif
     float back = min(cloud.a < 0.9 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA
-    back = note(back, mirrors && cloud.a > 0.5);
+    back = note(back, mark > 0.0 && cloud.a > 0.5);
     // Birds are gone before the temporal filter could learn their shape: a
     // negative distance tells it not to try
-    if (n.w > 4.5 && tEnd > 0.0 && !(sea.w > 0.0 && sea.w <= tEnd)) back = -back;
+    if (mark < 0.0) back = -back;
 #endif
     outColor = vec4(min(max(color, 0.0), 6.0e3), back);
   }

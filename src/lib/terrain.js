@@ -328,8 +328,11 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     // 1: every lamp apart, 0: whole roads, -1: only a blur, until better comes
     const kind = (from) => (!from ? 0 : from.z < wants - 2 ? -1 : from.z >= LAMP_ZOOM ? 1 : 0);
     u.uLit.value.set(!own ? 0 : still ? 1 : THREE.MathUtils.clamp((clock - own.lampsAt) / 0.8, 0, 1), before ? 1 : 0, kind(own), kind(before));
-    if (own) { u.uStreets.value = own.lamps; windowOf(tile, own, u.uStreetWindow.value); }
-    if (before) { u.uParentStreets.value = before.lamps; windowOf(tile, before, u.uParentStreetWindow.value); }
+    // The capes are kept for good, but whose lights they had may have been dropped: three would send those off again, and they're empty
+    u.uStreets.value = own?.lamps ?? lightless;
+    u.uParentStreets.value = before?.lamps ?? lightless;
+    if (own) windowOf(tile, own, u.uStreetWindow.value);
+    if (before) windowOf(tile, before, u.uParentStreetWindow.value);
   }
 
   function evict(visible) {

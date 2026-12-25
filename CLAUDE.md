@@ -35,8 +35,9 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 4. Volumetric clouds near the camera, with their own temporal filter
 5. The sky (or the far side of the world) as a small map, for light and reflections
 6. Composite: ground, sea, surf, city lights, flat distant clouds, aurora, air, beams, sun, stars.
-   First find out what's at a pixel, then draw land, sea and what they mirror, each in one place.
-   Alpha carries a distance for step 8
+   First how far away what's at a pixel is, then the clouds in front of it, then what it is; land, sea
+   and, last of all, what they mirror are drawn in one place each. The order matters (20). Alpha carries a
+   distance for step 8
 7. Lights of ships and aircraft
 8. Temporal filter. While the world is whole (bend -1 or 1) it rolls rigidly, so reprojection is
    one matrix computed in doubles; flat, half open or bending it goes through `locate()`. A frame's
@@ -236,8 +237,7 @@ Notes
 15. **A first visit waits for every shader to compile.** Functions are written out wherever they're
    called and loops of a fixed length unrolled: NVIDIA's compiler once took ten seconds over the composite.
    Call the big ones from one place only, and write loops up to `n * uOne`. And a big shader pays
-   everywhere for what it does anywhere: a second reflected ray, however written, cost every pixel.
-   What it keeps in globals it carries from end to end: a wind handed on by value instead saved 1 ms
+   everywhere for what it does anywhere: a second reflected ray, however written, cost every pixel
 16. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
    making a shader cheaper
 17. **Stills don't show everything.** They load only what the view needs. The running film loads for
@@ -248,6 +248,13 @@ Notes
    a wall, and windows flicker
 19. **Every card has its own `sin()`.** A hash made of one gives everybody different rocks. Use
    `hash1()`, `hash13()`
+20. **A shader is as slow as the most it has to keep in mind at once**, wherever that is. NVIDIA works on
+   four bundles of pixels side by side as long as they need no more than 128 registers, and on three above:
+   three harmless lines too many in the composite made every pixel 20% dearer. So work things out where
+   they're needed, hand on few numbers (`packHalf2x16()`), nothing in globals, and leave for the end what
+   needs only a ray. With Mesa `AMD_DEBUG=ps,stats` tells how many there are; else time it, old and new in turn
+21. **What outlives a thing mustn't hold on to it.** The capes' tiles are never dropped, but the street
+   lights they use may be. Three sends a texture off again once it's been disposed of, and ours are empty by then
 
 ## Locations
 - Cape Otway Lighthouse, Victoria: -38.856762, 143.511926. Three flashes every 18 s
