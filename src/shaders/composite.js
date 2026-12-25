@@ -601,7 +601,7 @@ export const compositeFragment = /* glsl */ `
     vec3 mirrored = skyLight(g, normalize(r), clamp(log2(sigma * 164.0), 0.5, 5.5), near);
     if (uMirror > 0 && t < 30.0 && fres > 0.03) {
       // Every ripple tilts the mirror another way: lights are drawn out towards us
-      float a = 6.2832 * dither(), b = fract(texelFetch(uBlue, (ivec2(gl_FragCoord.xy) + ivec2(19, 37)) & 63, 0).r + 0.7548777 * mod(uFrameIndex, 256.0));
+      float a = 6.2832 * dither(), b = dither2();
       vec2 tilt = vec2(cos(a), sin(a)) * sigma * 0.7 * sqrt(-log(1.0 - 0.96 * b));
       vec3 m = reflect(rd, normalize(n + ex * tilt.x + ez * tilt.y));
       // Those that would look down meet another wave, and bounce up again
@@ -757,8 +757,9 @@ export const compositeFragment = /* glsl */ `
     return mix(lamp * glow * mix(0.10, 1.0, smoothstep(0.2, 2.0, px)), real + lamp * min(glow, 1.0) * town, known);
   }
 
-  // How much of the sky is left open by what stands around, as far as the picture shows it
-  float openness(vec3 p, vec3 n, float t, float pixel) {
+  // How much of the sky is left open by what stands around, as far as the picture shows it, and
+  // stands out from the slope by more than some amount
+  float openness(vec3 p, vec3 n, float t, float pixel, float least) {
     float wide = clamp(t * 0.07, 0.0010, 0.036), reach = min(wide / (t * pixel), uResolution.y * 0.12);
     if (uAround < 1 || reach < 2.0) return 1.0;
     vec3 ro = vec3(0.0, uAlt, 0.0);
@@ -771,7 +772,8 @@ export const compositeFragment = /* glsl */ `
       if (d <= 0.0) continue;
       vec3 v = ro + viewRay((vec2(at) + 0.5) / uResolution) * d - p;
       float l = length(v);
-      hidden += max(dot(v, n) / max(l, 1e-6) - 0.08, 0.0) * max(1.0 - l / wide, 0.0);
+      // A look at ourselves finds nothing but rounding errors. They have a direction too, and draw stripes
+      hidden += max(dot(v, n) / max(l, t * pixel) - least, 0.0) * max(1.0 - l / wide, 0.0);
     }
     return clamp(1.0 - 3.2 * hidden / float(uAround), 0.12, 1.0);
   }
@@ -799,7 +801,9 @@ export const compositeFragment = /* glsl */ `
     sky = mix(sky, dot(sky, vec3(0.25, 0.60, 0.15)) * vec3(1.06, 1.0, 0.92), 0.35);
     vec3 ground = (direct * max(mu, 0.0) / PI + skyLight(g, g.up, 5.0, near)) * 0.11 * (1.0 - open);
     if (t < 20.0) {
-      float seen = openness(p, n, t, 2.0 * uTan.y / uResolution.y);
+      // Far off the facets of the mesh are as large as what we look for. On a mountain they'd be all we find
+      float facets = step(surface.w, 0.005) * smoothstep(0.97, 0.80, dot(nE, g.dir)) * smoothstep(1.0, 4.0, t);
+      float seen = openness(p, n, t, 2.0 * uTan.y / uResolution.y, 0.08 + 0.5 * facets);
       sky *= seen;
       ground *= seen;
     }
@@ -1011,7 +1015,7 @@ export const compositeFragment = /* glsl */ `
     float water = 0.0, tLand = 0.0, depth = 18.0, glow = 0.0, street = 0.0;
     vec3 photo = vec3(0.0);
     vec4 surface = vec4(0.0), swell = vec4(0.0);
-    bool wading = false, icy = false;
+    bool wading = false, icy = false, mirrors = false;
     vec4 a = texelFetch(uGAlbedo, ip, 0);
     vec4 n = texelFetch(uGNormal, ip, 0);
     vec4 sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0) : vec4(0.0);
@@ -1104,7 +1108,10 @@ export const compositeFragment = /* glsl */ `
       }
       vec3 lamps = lampLight(p, up), mirror = vec3(0.0), glint = vec3(0.0);
       if (icy) photo = albedo = polar(albedo, water, g.dir, px);
-      if (water > 0.01) color = shadeSea(photo, depth, swell.xy, swell.z, direct, lamps, g, rd, p, tEnd, pixel, mirror);
+      if (water > 0.01) {
+        color = shadeSea(photo, depth, swell.xy, swell.z, direct, lamps, g, rd, p, tEnd, pixel, mirror);
+        mirrors = mirror.z > 0.0;
+      }
       if (water < 0.99) {
         if (wading) {
           p = ro + rd * tLand;
@@ -1220,6 +1227,7 @@ export const compositeFragment = /* glsl */ `
     // Birds are gone before the temporal filter could learn their shape: a
     // negative distance tells it not to try
     if (n.w > 4.5 && tEnd > 0.0 && !(sea.w > 0.0 && sea.w <= tEnd)) back = -back;
+    else back = note(back, mirrors && cloud.a > 0.5);
 #endif
     outColor = vec4(min(max(color, 0.0), 6.0e3), back);
   }

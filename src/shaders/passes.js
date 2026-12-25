@@ -32,6 +32,10 @@ export const viewChunk = /* glsl */ `
   float dither() {
     return fract(texelFetch(uBlue, ivec2(gl_FragCoord.xy) & 63, 0).r + 0.001953 + 0.6180340 * mod(uFrameIndex, 256.0));
   }
+  // Another, which knows nothing of the first
+  float dither2() {
+    return fract(texelFetch(uBlue, (ivec2(gl_FragCoord.xy) + ivec2(19, 37)) & 63, 0).r + 0.7548777 * mod(uFrameIndex, 256.0));
+  }
 `;
 
 /** One slice of the tileable cloud noise volume */
@@ -163,17 +167,19 @@ export const cloudFragment = /* glsl */ `
     if (tA >= tB) return;
 
     float len = tB - tA;
-    float j = dither();
+    float j = dither(), early = dither2();
     vec3 light = vec3(0.0);
     float trans = 1.0, dist = 0.0, weight = 0.0, prev = 0.0;
 
-    // Stride through clear air; inside a cloud, go over each stride again in shorter steps
+    // Stride through clear air; inside a cloud, go over each stride again in shorter steps. How thick the edge of
+    // a cloud comes out depends on where in a stride it falls, so strides never end in the same places twice, or
+    // level lines would run through every cloud
     int within = 0;
     float ds = 0.0, from = 0.0;
-    for (int i = 0, stride = 0; i < uSteps * 2 && (stride < uSteps || within > 0); i++) {
+    for (int i = 0, stride = 0; i < uSteps * 2 && (stride <= uSteps || within > 0); i++) {
       if (within == 0) {
         stride++;
-        float u = float(stride) / float(uSteps);
+        float u = min((float(stride) - early) / float(uSteps), 1.0);
         float w = mix(u, u * u, smoothstep(20.0, 120.0, len));
         from = tA + prev * len;
         ds = (w - prev) * len;
@@ -321,6 +327,9 @@ export const cloudFilterFragment = /* glsl */ `
 // The distance of nothing at all, as large as a half float will hold
 export const neverChunk = /* glsl */ `
   const float NEVER = 6.0e4;
+  // Whether a pixel shows something mirrored in water travels in the last bit of its distance
+  float note(float d, bool mirrors) { return unpackHalf2x16((packHalf2x16(vec2(d, 0.0)) & 0xfffeu) | uint(mirrors)).x; }
+  bool noted(float d) { return (packHalf2x16(vec2(abs(d), 0.0)) & 1u) > 0u; }
 `;
 
 export const taaFragment = /* glsl */ `
@@ -329,9 +338,8 @@ export const taaFragment = /* glsl */ `
   ${viewChunk}
   ${reprojectChunk}
   uniform sampler2D uCurrent;
-  uniform sampler2D uSea;
-  uniform float uSeaOn;
-  uniform float uChance;       // 1 if reflections in the sea have grain that needs smoothing
+  uniform vec3 uChance;        // where water mirrors something: how much neighbours count, how gently what we knew
+                               // is corrected, how much less a new frame counts
   uniform sampler2D uHistory;
   uniform vec2 uSizeBefore;
   uniform float uReset;
@@ -355,7 +363,7 @@ export const taaFragment = /* glsl */ `
     wx = exp(-NARROW * wx * wx); wy = exp(-NARROW * wy * wy);
     wx /= wx.x + wx.y + wx.z; wy /= wy.x + wy.y + wy.z;
     float t = abs(cur.a);
-    bool alive = false;
+    bool alive = false, mirrors = false;
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
       vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(x, y), ivec2(0), ivec2(uResolution) - 1), 0);
       vec3 q = squash(s.rgb);
@@ -363,6 +371,7 @@ export const taaFragment = /* glsl */ `
       now += q * wx[x + 1] * wy[y + 1];
       t = min(t, abs(s.a));
       alive = alive || s.a < 0.0;
+      mirrors = mirrors || noted(s.a);
     }
     if (t > 2.0 * R && uK * R > -0.9999) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
     if (t > NEVER * 0.99) t = FAR;
@@ -387,23 +396,22 @@ export const taaFragment = /* glsl */ `
              + vec4(within(uHistory, vec2(p12.x, p3.y), res).rgb, 1.0) * w12.x * w3.y;
       vec3 old = squash(max(h.rgb / h.a, 0.0));
       vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
-      old = clamp(old, m1 - slack, m1 + slack);
+      // Whether a bit of the sea mirrors the land is settled by chance, one ray at a time. Past the nearest waves
+      // take longer over it, and ask the neighbours what they have found. If all nine happen to have found the same
+      // that's no reason to forget what we knew, or there'd be black specks all over the sea
+      float chance = uChance.y > 0.0 ? smoothstep(0.02, 0.15, t) : 0.0;
+      if (chance > 0.0 && t < 30.0) for (int i = 0; i < 8 && !mirrors; i++) mirrors = noted(texelFetch(uCurrent, clamp(ip + ivec2((i & 3) * 2 - 3, i < 4 ? -2 : 2), ivec2(0), ivec2(uResolution) - 1), 0).a);
+      if (!mirrors) chance = 0.0;
+      old = mix(old, clamp(old, m1 - slack, m1 + slack), 1.0 - uChance.y * chance);
+      now = mix(now, m1, uChance.x * chance);
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
       float moved = length((uv - vUv) * uResolution);
       soft = within(uHistory, uv, res).a + 0.4 * dot(f, 1.0 - f);
       float fresh = max(mix(0.07, 0.16, clamp(moved / 12.0, 0.0, 1.0)), 0.07 + 0.07 * min(soft, 1.0));
-      // Whether a bit of the sea mirrors the land is settled by chance, one ray at a time. Past
-      // the nearest waves take longer over it, and ask the neighbours what they have found
-      float sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0).w : 0.0;
-      if (sea > 0.0 && abs(cur.a) > sea * 0.99) {
-        float chance = uChance * smoothstep(0.02, 0.15, sea) * (1.0 - smoothstep(18.0, 30.0, sea));
-        fresh *= 1.0 - 0.45 * chance;
-        now = mix(now, m1, 0.65 * chance);
-      }
-      fresh = max(fresh, uFresh);
+      fresh = max(fresh, uFresh) * (1.0 - uChance.z * chance);
       if (alive) { fresh = 0.75; soft = 0.0; }
-      soft *= 1.0 - fresh;
+      soft *= (1.0 - fresh) * (1.0 - 0.15 * chance);
       result = mix(old, now, fresh);
     }
     outColor = vec4(unsquash(result), soft);

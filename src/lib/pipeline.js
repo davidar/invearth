@@ -112,7 +112,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uPrevAlt: u(0), uPrevK: u(0), uPrevTan: u(new THREE.Vector2()), uReset: u(1),
     uSizeBefore: u(new THREE.Vector2(1, 1)), uCloudSizeBefore: u(new THREE.Vector2(1, 1)),
   };
-  const taa = pass(taaFragment, { ...shared, ...past, uCurrent: u(null), uSea: u(null), uChance: u(0), uHistory: u(null), uFresh: u(0) });
+  const taa = pass(taaFragment, { ...shared, ...past, uCurrent: u(null), uChance: u(new THREE.Vector3()), uHistory: u(null), uFresh: u(0) });
   const settle = pass(cloudFilterFragment, {
     ...shared, ...past, uLight: u(null), uDepth: u(null), uLightBefore: u(null), uDepthBefore: u(null),
   });
@@ -500,10 +500,11 @@ export function createPipeline(renderer, maps, level = 2) {
     const tu = taa.uniforms;
     const [old, write] = [last?.picture ?? buffers.history[frameIndex & 1], buffers.history[1 - (frameIndex & 1)]];
     tu.uCurrent.value = buffers.lit.texture;
-    tu.uSea.value = buffers.seas.texture;
     tu.uHistory.value = old.texture;
     tu.uFresh.value = blend ? 0.3 : 0;
-    tu.uChance.value = composite.uniforms.uMirror.value && !blend ? 1 : 0;
+    if (!composite.uniforms.uMirror.value) tu.uChance.value.set(0, 0, 0);
+    else if (blend) tu.uChance.value.set(0, 0.98, 0.92);
+    else tu.uChance.value.set(0.9, 0.85, 0.45);
     draw(taa, write);
     last?.sky.dispose();
     last?.picture.dispose();
