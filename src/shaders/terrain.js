@@ -129,7 +129,23 @@ export const terrainFragment = /* glsl */ `
     // little warm in all, but hardly for how bright they are
     float sand = (albedo.r - albedo.b) * min(0.30 / (albedo.r + albedo.b + 0.001), 1.0);
     float water = slope.b * (1.0 - smoothstep(0.02, 0.05, sand * (1.0 - slope.b * 0.6)));
+    // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
+    float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
+    // The mesh is coarser than the coast. Where it climbs out of the water that's the shore:
+    // what the photograph has there, surf and all, belongs at its foot
+    vec3 facet = cross(dFdx(vRel), dFdy(vRel));
+    vec2 across = dFdx(vUv), along = dFdy(vUv);
+    vec2 uphill = vec2(along.y * dFdx(vHeight) - across.y * dFdy(vHeight), across.x * dFdy(vHeight) - along.x * dFdx(vHeight)) * sign(across.x * along.y - across.y * along.x);
+    float ashore = smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
+    water *= 1.0 - ashore;
     if (water < 0.012) water = 0.0;    // land or not: what goes into alpha hangs on it
+    if (ashore * slope.b > 0.01) {
+      // It looks like the land further up
+      vec2 at = vUv, up = uphill / max(length(uphill), 1e-20) * 0.008;
+      for (int i = 0; i < 4 && textureLod(uSlope, at, 0.0).b > 0.1; i++) at += up;
+      vec3 land = natural(tone(textureGrad(uSatellite, uWindow.xy + clamp(at + up, 0.0, 1.0) * uWindow.z, across * uWindow.z, along * uWindow.z).rgb, uCoarse.x));
+      albedo = mix(albedo, mix(land, vec3(0.072, 0.066, 0.055), bare), ashore * slope.b);
+    }
 
     // Up close the photograph runs out: add grain, and make bare rock of the
     // cliffs, where a photograph from above is only a smear
@@ -142,8 +158,6 @@ export const terrainFragment = /* glsl */ `
       vec4 grain = texture(uNoise, q / 0.0078125);
       vec4 coarse = texture(uNoise, q / 0.0625);
       float slant = 1.0 - dot(normal, dir);
-      // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
-      float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
       float steep = smoothstep(0.16, 0.34, slant + (coarse.b - 0.5) * 0.14) * bare;
       vec4 chip = texture(uNoise, q / 0.0021);
       float near = 1.0 - smoothstep(0.0003, 0.0014, px);
@@ -199,6 +213,10 @@ export const terrainFragment = /* glsl */ `
       // Photographs taken from above are stretched down any other cliff. Give it beds and
       // crags of its own, but not where it's all snow
       float snow = smoothstep(0.38, 0.58, albedo.b) * (1.0 - smoothstep(0.04, 0.14, (albedo.r - albedo.b) / (albedo.r + albedo.b)));
+      // By a warm sea it's surf that the photograph has where our shore begins
+      float surf = snow * (1.0 - smoothstep(0.03, 0.08, vHeight)) * (1.0 - smoothstep(0.80, 0.87, abs(dir.y))) * smoothstep(0.02, 0.10, slant);
+      albedo = mix(albedo, vec3(0.070, 0.064, 0.056) * (0.5 + coarse.g), surf * close);
+      snow -= surf;
       float wild = smoothstep(0.20, 0.50, slant + (coarse.b - 0.5) * 0.12) * (1.0 - bare) * (1.0 - snow);
       if (wild > 0.01) {
         vec4 warp = texture(uNoise, q / 0.71);
@@ -208,7 +226,7 @@ export const terrainFragment = /* glsl */ `
         beds = smoothstep(0.26, 0.72, beds);
         float hollow = smoothstep(0.24, 0.70, crag.g * 0.62 + coarse.g * 0.38);
         // Only the colour of the photograph, without its streaks
-        vec3 stone = mix(albedo, tone(textureLod(uSatellite, uWindow.xy + vUv * uWindow.z, 4.0).rgb, uCoarse.x), 0.8);
+        vec3 stone = mix(albedo, tone(textureLod(uSatellite, uWindow.xy + vUv * uWindow.z, 4.0).rgb, uCoarse.x), 0.8 * (1.0 - surf));
         // In dry country it's sandstone, in plain layers
         float dry = smoothstep(0.03, 0.22, (stone.r - stone.b) / (stone.r + stone.b + 0.002)) * smoothstep(0.10, 0.30, stone.r);
         beds = mix(mix(0.5, beds, 0.55), beds, dry);

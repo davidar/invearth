@@ -60,7 +60,7 @@ function pixels(bitmap, n) {
   return ctx.getImageData(0, 0, n, n).data;
 }
 
-/** Where the map has water, over a tile or a part of it */
+/** How much of each cell is water on the map, 0 to 255, over a tile or a part of it */
 const pool = new OffscreenCanvas(DEM, DEM).getContext('2d', { willReadFrequently: true });
 function waterMask(tile, { u, v, size, z, lat }, n) {
   const { extent, features } = readLayer(tile, 'water');
@@ -95,16 +95,17 @@ function waterMask(tile, { u, v, size, z, lat }, n) {
   pool.globalCompositeOperation = 'source-over';
   const { data } = pool.getImageData(0, 0, n, n);
   const mask = new Uint8Array(n * n);
-  for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4 + 3] > 127 ? 1 : 0;
+  for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4 + 3];
   return mask;
 }
 
 /**
  * Which of the map's water is the sea. Ships, piers and bridges leave hills in
  * the elevation data: a stretch of water that is mostly level with the sea is
- * all sea, wherever it seems to rise.
+ * all sea, wherever it seems to rise. And below cliffs, which are smeared out
+ * over it, it seems to rise everywhere: but then it's too steep for a lake.
  */
-function seaWithin(mapped, grid, n) {
+function seaWithin(mapped, grid, n, spacing) {
   const sea = new Uint8Array(n * n); // 1: sea, 2: seen, but not that
   const stack = new Int32Array(n * n);
   const patch = new Int32Array(n * n);
@@ -112,6 +113,8 @@ function seaWithin(mapped, grid, n) {
     if (!mapped[start] || sea[start]) continue;
     let size = 0;
     let low = 0;
+    let high = 0;
+    let rise = 0;
     let top = 0;
     stack[top++] = start;
     sea[start] = 2;
@@ -119,12 +122,14 @@ function seaWithin(mapped, grid, n) {
       const k = stack[--top];
       patch[size++] = k;
       if (grid[k] <= 3) low++;
+      high = Math.max(high, grid[k]);
       const i = k % n;
+      rise += Math.abs(grid[k] - grid[i > 0 ? k - 1 : k + 1]) + Math.abs(grid[k] - grid[k >= n ? k - n : k + n]);
       for (const next of [i > 0 ? k - 1 : -1, i < n - 1 ? k + 1 : -1, k - n, k + n]) {
         if (next >= 0 && next < sea.length && mapped[next] && !sea[next]) { sea[next] = 2; stack[top++] = next; }
       }
     }
-    const level = low > size * 0.35;
+    const level = low > size * 0.35 || (high < 90 && rise > 0.15 * size * spacing);
     for (let i = 0; i < size; i++) sea[patch[i]] = level || grid[patch[i]] <= 3 ? 1 : 2;
   }
   for (let i = 0; i < sea.length; i++) sea[i] &= 1;
@@ -165,7 +170,7 @@ function coast({ key, urls, spacing }) {
   return field;
 }
 
-function build({ z, x, y, patch, coast: around }, satellite, elevation, field, mapped) {
+function build({ z, x, y, patch, coast: around }, satellite, elevation, field, share) {
   const count = 2 ** z;
   const latAt = (row) => Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / count))) / DEG;
   const lonAt = (col) => (col / count) * 360 - 180;
@@ -195,7 +200,8 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
   const spacing = (width * 1000) / n; // metres
   const water = new Uint8Array(n * n);
   const colour = z >= 9 && satellite ? pixels(satellite, n) : null;
-  const tidal = mapped && !patch ? seaWithin(mapped, grid, n) : null;
+  const mapped = share && share.map((s) => (s > 127 ? 1 : 0));
+  const tidal = mapped && !patch ? seaWithin(mapped, grid, n, spacing) : null;
   if (patch) for (let i = 0; i < grid.length; i++) water[i] = grid[i] < 0 ? 1 : 0;
   else for (let i = 0; i < grid.length; i++) {
     const h = grid[i];
@@ -214,7 +220,13 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
         const k = j * n + i;
-        if (!water[k]) { grid[k] = Math.max(grid[k], 0.8); continue; }
+        const land = Math.max(grid[k], 0.8);
+        if (!water[k]) {
+          // Part land, part sea: a shore that runs through a cell runs through its height
+          const shore = share && share[k] && ((i > 0 && water[k - 1]) || (i < n - 1 && water[k + 1]) || (j > 0 && water[k - n]) || (j < n - 1 && water[k + n]));
+          grid[k] = shore ? land - (land + 0.5) * (share[k] / 255) : land;
+          continue;
+        }
         // The sea has a floor that slopes away from the shore
         let away = near ? near[k] : 1e6;
         if (field) {
@@ -224,6 +236,7 @@ function build({ z, x, y, patch, coast: around }, satellite, elevation, field, m
           away = far + (Math.min(away, far + 40) - far) * edge * edge * (3 - 2 * edge);
         }
         grid[k] = -Math.min(0.5 + away * 0.08, 18);
+        if (share && share[k] < 255) grid[k] += (land - grid[k]) * (1 - share[k] / 255);
       }
     }
   }
