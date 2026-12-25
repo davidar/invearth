@@ -79,11 +79,15 @@ export const compositeFragment = /* glsl */ `
     vec3 map = textureLod(uMarble, equirectUv(d), min(lod, 4.0)).rgb;
     float ice = smoothstep(0.16, 0.62, min(map.r, map.b));
     if (d.y < 0.0) ice = max(ice, 1.0 - smoothstep(0.05, 0.13, map.b - map.r));
-    // Ice sheets only from afar: close up, the photographs are fine
-    float sheet = smoothstep(0.62, 0.80, min(map.r, map.b)) * (1.0 - step(0.985, d.y));
+    // Ice sheets only from afar: close up, the photographs are fine. In the north what's as
+    // bright but lies on water is pack ice, and where we have no photographs all of it is.
+    // Not in Greenland, though our shallow tiles think it's water: an ellipse round 74 N, 41 W
+    float afloat = max(water, smoothstep(0.980, 0.992, d.y));
+    if (d.y > 0.0) afloat *= smoothstep(0.90, 1.15, length(vec2(dot(d, vec3(0.656, 0.0, -0.755)) / 0.105, dot(d - vec3(0.208, 0.961, 0.181), vec3(-0.726, 0.275, -0.631)) / 0.21)));
+    float sheet = smoothstep(0.62, 0.80, min(map.r, map.b)) * (1.0 - (d.y > 0.0 ? afloat : 0.0));
     amount = max(amount * sheet * smoothstep(0.15, 1.2, px),
-                 smoothstep(0.895, 0.925, abs(d.y)) * max(max(water, step(0.985, d.y)), smoothstep(0.15, 1.2, px)));
-    float sea = max(water, step(0.985, d.y)) * (1.0 - sheet);
+                 smoothstep(0.895, 0.925, abs(d.y)) * max(afloat, smoothstep(0.15, 1.2, px)));
+    float sea = afloat * (1.0 - sheet);
     // Round the north pole the map has the pack ice end in a line. Let it thin out
     // over a few hundred km
     float high = sea * smoothstep(0.955, 0.978, d.y);
@@ -262,6 +266,13 @@ export const compositeFragment = /* glsl */ `
   }
 
 #ifndef PANORAMA
+  // By night eyes hardly see colours. finalFragment sees to that, but in the hollow world day and
+  // night are in one picture, and it can't tell: deserts were mustard, shallow seas emerald
+  vec3 nightly(vec3 c, float mu, float t) {
+    float dark = smoothstep(0.02, -0.14, mu) * smoothstep(150.0, 1200.0, t) * smoothstep(0.0, 0.5, uK * R);
+    return mix(c, dot(c, vec3(0.15, 0.60, 0.25)) * vec3(0.72, 0.84, 1.12), 0.65 * dark);
+  }
+
   // Average light from a direction, spread over some angle
   vec3 skyLight(Place g, vec3 local, float lod, float near) {
     vec3 far = farSky(dot(g.dir, uSun));
@@ -402,7 +413,8 @@ export const compositeFragment = /* glsl */ `
     return sum * 0.00042;
   }
 
-  // The lantern itself, blazing when a beam comes round
+  // The lantern itself, blazing when a beam comes round. From afar it's a point with a glow
+  float farLamp(float off, float size) { return exp(-off * off / (size * size)) + 0.12 * exp(-off / (size * 2.6)); }
   vec3 lampGlare(vec3 ro, vec3 rd, float tEnd, float pixel) {
     vec3 sum = vec3(0.0);
     for (int i = 0; i < 2 * uOne; i++) {
@@ -419,17 +431,17 @@ export const compositeFragment = /* glsl */ `
         vec3 us = rd * uCamRot, it = v * uCamRot;
         vec2 o = us.xy / us.z - it.xy / it.z;
         vec2 ray = abs(mat2(0.966, 0.259, -0.259, 0.966) * o);
-        float glint = uLampGlint[i], size = max(0.0017, pixel * 1.1), burst = min(glint, 1.5);
+        float glint = uLampGlint[i], size = max(0.0014, pixel * 0.95), burst = min(glint, 1.5);
         float rays = exp(-ray.x / (size * 0.5) - ray.y / (size * (2.0 + 13.0 * burst))) + exp(-ray.y / (size * 0.5) - ray.x / (size * (2.0 + 13.0 * burst)));
-        sum += LAMP * (exp(-off * off / (size * size)) * (24.0 * glint + 5.0 * uLampStar[i])
+        sum += LAMP * (farLamp(off, size) * (24.0 * glint + 5.0 * uLampStar[i])
           + glint * (6.0 * rays + 0.9 * exp(-off / (size * 3.0)) + 0.16 * exp(-off / (size * 16.0))));
         continue;
       }
       // From high up it never quite goes out: the star we steer by
       float star = smoothstep(2.0, 14.0, d), glint = max(uLampGlint[i], 0.30 * star);
-      float size = max(LENS * 0.8 / d, pixel * mix(0.8, 1.7, star));
+      float size = max(LENS * 0.8 / d, pixel * mix(0.8, 1.1, star));
       float wide = 0.05 * exp(-off / 0.018) + 0.010 * exp(-off / 0.09);
-      sum += LAMP * glint * (exp(-off * off / (size * size)) * mix(90.0, 14.0, star) + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
+      sum += LAMP * glint * (mix(90.0 * exp(-off * off / (size * size)), 14.0 * farLamp(off, size), star) + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
     }
     return sum;
   }
@@ -606,8 +618,8 @@ export const compositeFragment = /* glsl */ `
     float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
     float fh = 0.02 + 0.98 * pow(1.0 - max(dot(L, h), 0.0), 5.0);
     float hide = 1.0 / ((1.0 + 0.6 * sigma / max(dot(v, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
-    // Across the world it would paint every cloudless coast in metal
-    hide *= mix(1.0, 0.16, smoothstep(700.0, 5000.0, t));
+    // Across the world it would paint every cloudless coast in metal, above all overhead
+    hide *= mix(1.0, mix(0.16, 0.03, clamp(uK * R, 0.0, 1.0)), smoothstep(700.0, 5000.0, t));
     vec3 glitter = direct * fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0)
                  * smoothstep(-0.02, 0.04, mu);
 
@@ -637,7 +649,7 @@ export const compositeFragment = /* glsl */ `
     float deeper = smoothstep(1.0, 7.0, depth);
     tint.b = max(tint.b, tint.g * mix(0.72, 1.12, deeper));
     tint.r = min(tint.r, tint.g * mix(0.95, 0.35, deeper));
-    vec3 body = max(tint * 0.85, deep);
+    vec3 body = nightly(max(tint * 0.85, deep), mu, t);
     vec3 color = body / PI * direct * max(mu, 0.0) + body * dome;
     // Sun through the crests
     float thin = max(height * 0.22 + 0.25, 0.0) * pow(max(dot(L, rd), 0.0), 3.0) * (1.0 - nv) + 0.10 * max(dot(w.slope, w.slope) * 8.0, 0.0);
@@ -766,6 +778,7 @@ export const compositeFragment = /* glsl */ `
     mirror = vec3(0.0);
     vec3 nE = normalize(surface.xyz);
     float mu = dot(g.dir, uSun);
+    albedo = nightly(albedo, mu, t);
     vec3 L = toLocal(g, uSun);
     vec3 n = toLocal(g, nE);
     float birds = step(4.5, surface.w), glass = step(3.5, surface.w) - birds, leaves = step(2.5, surface.w) - glass - birds;
@@ -999,7 +1012,9 @@ export const compositeFragment = /* glsl */ `
     vec4 n = texelFetch(uGNormal, ip, 0);
     vec4 sea = uSeaOn > 0.5 ? texelFetch(uSea, ip, 0) : vec4(0.0);
     vec3 albedo = a.rgb * a.rgb;
-    bool ground = tEnd > 0.0;
+    // Our map of the ground stops short of the poles. From outside we'd look in through the
+    // hole and see the far side of the world from within
+    bool ground = tEnd > 0.0 && (uK > 0.0 || tEnd < firstHit(shell(rd.y, uAlt, -3.0)));
     bool wet = ground && n.w <= 1.0 && n.w > 0.01;
     // Is there sea in front of whatever solid thing is there?
     if (sea.w > 0.0 && (!ground || sea.w < tEnd)) {

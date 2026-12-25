@@ -1,6 +1,18 @@
 import { bendChunk } from './world.js';
 import { partChunk } from './passes.js';
 
+// A lamp far off is a point with a glow around it. The brighter it is the further out that
+// shows, and the larger its square has to be
+const lampChunk = /* glsl */ `
+  out vec3 vGlow;
+  out float vReach;        // from the middle to the edge, in widths of the lamp
+  void shine(vec3 glow, float width) {
+    vGlow = glow;
+    vReach = clamp(3.2 * log(40.0 * max(glow.r, max(glow.g, glow.b))), 2.7, 16.0);
+    gl_PointSize = 2.0 * vReach * width * max(uResolution.y / 1080.0, 0.7);
+  }
+`;
+
 /** Lights drawn as points: aircraft on their routes, and the lamps of ships */
 export const lightVertex = /* glsl */ `
   ${bendChunk}
@@ -16,7 +28,7 @@ export const lightVertex = /* glsl */ `
   in vec3 aFrom;           // ends of the route, Earth frame
   in vec3 aTo;
   in vec4 aHabit;          // where along it, speed, rhythm, brightness
-  out vec3 vGlow;
+  ${lampChunk}
   void main() {
     float along = fract(aHabit.x + uTime * aHabit.y);
     float a = acos(clamp(dot(aFrom, aTo), -1.0, 1.0));
@@ -38,8 +50,7 @@ export const lightVertex = /* glsl */ `
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
     float hidden = within(uGDist, uv, uResolution).r;
     if (glow < 0.004 || gl_Position.w <= 0.0 || (hidden > 0.0 && hidden < d * 0.98)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vGlow = mix(vec3(1.0, 0.72, 0.62), vec3(1.0, 0.97, 0.92), min(flash, 1.0)) * glow * mix(1.0, within(uCloudLight, uv, uCloudSize).a, step(uAlt, 4.0));
-    gl_PointSize = 4.5 * max(uResolution.y / 1080.0, 0.7);
+    shine(mix(vec3(1.0, 0.72, 0.62), vec3(1.0, 0.97, 0.92), min(flash, 1.0)) * glow * mix(1.0, within(uCloudLight, uv, uCloudSize).a, step(uAlt, 4.0)), 0.75);
   }
 `;
 export const shipLightVertex = /* glsl */ `
@@ -48,24 +59,24 @@ export const shipLightVertex = /* glsl */ `
   uniform vec2 uResolution;
   uniform sampler2D uGDist;
   in vec3 aGlow;           // position is already in the bent world
-  out vec3 vGlow;
+  ${lampChunk}
   void main() {
     float d = distance(position, vec3(0.0, uAlt, 0.0));
     gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
     vec2 uv = gl_Position.xy / gl_Position.w * 0.5 + 0.5;
     float hidden = within(uGDist, uv, uResolution).r;
     if (aGlow.r + aGlow.g <= 0.0 || gl_Position.w <= 0.0 || (hidden > 0.0 && hidden < d * 0.995 - 0.03)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vGlow = aGlow / (1.0 + d * 0.05);
-    gl_PointSize = clamp(9.0 / d, 5.0, 26.0) * max(uResolution.y / 1080.0, 0.7);
+    shine(aGlow / (1.0 + d * 0.05), 0.75 * clamp(1.4 / d, 1.0, 4.0));
   }
 `;
 export const lightFragment = /* glsl */ `
   in vec3 vGlow;
+  in float vReach;
   out vec4 outColor;
   void main() {
     vec2 q = gl_PointCoord * 2.0 - 1.0;
-    float r2 = dot(q, q);
-    if (r2 > 1.0) discard;
-    outColor = vec4(vGlow * exp(-r2 * 5.0) * (1.0 - r2), 0.0);
+    float r = length(q), w = r * vReach;
+    if (r > 1.0) discard;
+    outColor = vec4(vGlow * (exp(-0.6 * w * w) + 0.12 * exp(-w / 3.2) * (1.0 - r * r)), 0.0);
   }
 `;
