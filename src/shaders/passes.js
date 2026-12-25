@@ -363,20 +363,37 @@ export const taaFragment = /* glsl */ `
     wx = exp(-NARROW * wx * wx); wy = exp(-NARROW * wy * wy);
     wx /= wx.x + wx.y + wx.z; wy /= wy.x + wy.y + wy.z;
     float t = abs(cur.a);
-    bool alive = false, mirrors = false;
+    bool alive = false;
+    float mirrors = 0.0, share = 0.0;    // how many of those around show something mirrored in water, and their part in this one
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
       vec4 s = texelFetch(uCurrent, clamp(ip + ivec2(x, y), ivec2(0), ivec2(uResolution) - 1), 0);
       vec3 q = squash(s.rgb);
       m1 += q; m2 += q * q;
-      now += q * wx[x + 1] * wy[y + 1];
+      float w = wx[x + 1] * wy[y + 1], mirrored = float(noted(s.a));
+      now += q * w;
       t = min(t, abs(s.a));
       alive = alive || s.a < 0.0;
-      mirrors = mirrors || noted(s.a);
+      mirrors += mirrored;
+      share += mirrored * w;
     }
     if (t > 2.0 * R && uK * R > -0.9999) t = abs(cur.a);   // the rim of a half open world: sky next to it stays sky
     if (t > NEVER * 0.99) t = FAR;
     m1 /= 9.0;
     vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
+    // Whether a bit of the sea mirrors the land is settled by chance, one ray at a time. Past the nearest waves
+    // take longer over it, and ask the neighbours what they have found: more of them the more there is to be
+    // found around here, or there'd be a line where that begins
+    float chance = 0.0;
+    if (uChance.y > 0.0 && t < 30.0) {
+      float a = 6.2832 * dither();
+      for (int i = 0; i < 8; i++) {
+        a += 2.39996;
+        vec2 away = vec2(cos(a), 0.6 * sin(a)) * (2.2 + 0.4 * float(i));
+        mirrors += float(noted(texelFetch(uCurrent, clamp(ip + ivec2(round(away)), ivec2(0), ivec2(uResolution) - 1), 0).a));
+      }
+      chance = min(smoothstep(0.0, 4.5, mirrors) + 2.0 * share, 1.0) * smoothstep(0.02, 0.15, t);
+      now = mix(now, m1, uChance.x * chance);
+    }
 
     vec3 rd = viewRay(vUv + uJitter * 0.5);
     vec2 uv;
@@ -396,14 +413,9 @@ export const taaFragment = /* glsl */ `
              + vec4(within(uHistory, vec2(p12.x, p3.y), res).rgb, 1.0) * w12.x * w3.y;
       vec3 old = squash(max(h.rgb / h.a, 0.0));
       vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
-      // Whether a bit of the sea mirrors the land is settled by chance, one ray at a time. Past the nearest waves
-      // take longer over it, and ask the neighbours what they have found. If all nine happen to have found the same
-      // that's no reason to forget what we knew, or there'd be black specks all over the sea
-      float chance = uChance.y > 0.0 ? smoothstep(0.02, 0.15, t) : 0.0;
-      if (chance > 0.0 && t < 30.0) for (int i = 0; i < 8 && !mirrors; i++) mirrors = noted(texelFetch(uCurrent, clamp(ip + ivec2((i & 3) * 2 - 3, i < 4 ? -2 : 2), ivec2(0), ivec2(uResolution) - 1), 0).a);
-      if (!mirrors) chance = 0.0;
+      // If all nine happen to have found the same in the water, that's no reason to forget what we knew,
+      // or there'd be black specks all over the sea
       old = mix(old, clamp(old, m1 - slack, m1 + slack), 1.0 - uChance.y * chance);
-      now = mix(now, m1, uChance.x * chance);
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
       float moved = length((uv - vUv) * uResolution);
