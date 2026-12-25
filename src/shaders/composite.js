@@ -597,7 +597,17 @@ export const compositeFragment = /* glsl */ `
     float bright = smoothstep(0.055, 0.20, min(photo.r, photo.b));
     float lagoon = smoothstep(0.12, 0.40, (photo.g - photo.r) / (photo.g + photo.r + 0.01)) * warm;
     float offing = smoothstep(9.0, 17.5, depth);
-    vec3 tint = mix(photo, mix(vec3(0.014, 0.032, 0.034), vec3(0.010, 0.085, 0.095), warm), bright * (1.0 - lagoon) * (1.0 - offing));
+    float churned = bright * (1.0 - lagoon) * (1.0 - offing);
+    vec3 below = mix(vec3(0.014, 0.032, 0.034), vec3(0.010, 0.085, 0.095), warm);
+    if (churned > 0.01 && !inland) {
+      // Where waves have broken the water is full of bubbles: milky, in drifting clouds
+      float m = log2(max(px, 1e-5) * 128.0);
+      float milk = 0.45 * textureLod(uNoise, vec3(at.x, uTime * 0.0012, at.y) / 0.083, max(m + 3.59, 0.0)).g
+                 + 0.35 * textureLod(uNoise, vec3(-at.y, uTime * 0.0007, at.x) / 0.019, max(m + 5.72, 0.0)).g
+                 + 0.20 * textureLod(uNoise, vec3(at.x, uTime * 0.0004, -at.y) / 0.0047, max(m + 7.73, 0.0)).b;
+      below = mix(below, mix(vec3(0.085, 0.125, 0.125), vec3(0.130, 0.310, 0.315), warm), 0.85 * smoothstep(0.24, 0.62, milk));
+    }
+    vec3 tint = mix(photo, below, churned);
     tint = mix(min(tint, vec3(0.020, 0.036, 0.036)), tint, warm);
     // Out at sea, trust the photograph only where it's plainly a lagoon
     vec3 deep = openSea(g.dir, px);
