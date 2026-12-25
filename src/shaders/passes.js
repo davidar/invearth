@@ -281,7 +281,8 @@ export const cloudFilterFragment = /* glsl */ `
     vec4 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
     vec2 uv;
     if (uReset < 0.5 && before(vec3(0.0, uAlt, 0.0) + viewRay(vUv + uJitter * 0.5) * t, t, uv)) {
-      vec4 old = clamp(texture(uLightBefore, uv), m1 - 1.7 * sd - 0.004, m1 + 1.7 * sd + 0.004);
+      vec4 slack = 1.7 * sd + vec4(min(vec3(0.004), 0.0001 + 0.04 * m1.rgb), 0.001);   // as below
+      vec4 old = clamp(texture(uLightBefore, uv), m1 - slack, m1 + slack);
       float oldDepth = texelFetch(uDepthBefore, ivec2(uv * vec2(last + 1)), 0).r;
       const float FRESH = 0.09;
       float wOld = oldDepth < NONE ? (1.0 - old.a) * (1.0 - FRESH) : 0.0, wNow = depth < NONE ? (1.0 - now.a) * FRESH : 0.0;
@@ -341,7 +342,8 @@ export const taaFragment = /* glsl */ `
              + vec4(texture(uHistory, vec2(p3.x, p12.y)).rgb, 1.0) * w3.x * w12.y
              + vec4(texture(uHistory, vec2(p12.x, p3.y)).rgb, 1.0) * w12.x * w3.y;
       vec3 old = squash(max(h.rgb / h.a, 0.0));
-      old = clamp(old, m1 - 1.35 * sd - 0.002, m1 + 1.35 * sd + 0.002);
+      vec3 slack = 1.35 * sd + min(vec3(0.002), 0.0001 + 0.03 * m1);   // little in the dark, or bright things leave trails
+      old = clamp(old, m1 - slack, m1 + slack);
       // Every lookup between pixels costs some sharpness. Keep count: lean on
       // new frames more, and let the last pass sharpen by as much
       float moved = length((uv - vUv) * uResolution);
