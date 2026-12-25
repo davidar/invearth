@@ -140,7 +140,9 @@ export const terrainFragment = /* glsl */ `
     vec2 across = dFdx(vUv), along = dFdy(vUv);
     vec2 uphill = vec2(along.y * dFdx(vHeight) - across.y * dFdy(vHeight), across.x * dFdy(vHeight) - along.x * dFdx(vHeight)) * sign(across.x * along.y - across.y * along.x);
     float kind = slope.a / max(slope.b, 0.004), sea = smoothstep(0.5, 0.9, kind);
-    float ashore = sea * smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24));
+    // By the lighthouses there are none: what's level is a reef, or a beach
+    float ashore = sea * max(smoothstep(0.0003, 0.0012, vHeight) * smoothstep(0.008, 0.035, 1.0 - abs(dot(facet, dir)) / max(length(facet), 1e-24)),
+      uRock.a * smoothstep(-0.0003, 0.0002, vHeight));
     // And where a river falls it's no mirror, but white, as in the photograph
     float falls = (1.0 - sea) * min(kind / ${FALLS.toFixed(1)}, 1.0) * smoothstep(0.16, 0.40, dot(albedo, vec3(0.3, 0.6, 0.1)));
     water *= 1.0 - max(ashore, falls);
@@ -165,6 +167,9 @@ export const terrainFragment = /* glsl */ `
       vec4 coarse = texture(uNoise, q / 0.0625);
       float slant = 1.0 - dot(normal, dir);
       float steep = smoothstep(0.16, 0.34, slant + (coarse.b - 0.5) * 0.14) * bare;
+      // Grass holds on where it's not a wall, and where it does the photograph is green
+      float green = (albedo.g - 0.5 * (albedo.r + albedo.b)) / (albedo.g + 0.004);
+      steep *= 1.0 - smoothstep(0.12, 0.34, green) * (1.0 - smoothstep(0.26, 0.42, slant + (coarse.g - 0.45) * 0.16));
       vec4 chip = texture(uNoise, q / 0.0021);
       float near = 1.0 - smoothstep(0.0003, 0.0014, px);
       // Every kind of relief is level on average, or there'd be a step wherever one
@@ -176,10 +181,12 @@ export const terrainFragment = /* glsl */ `
       float warmth = (albedo.r - albedo.b) / (albedo.r + albedo.b + 0.01);
       float surfy = smoothstep(0.20, 0.38, albedo.b) * (1.0 - smoothstep(0.06, 0.14, warmth)) * (1.0 - smoothstep(0.7, 0.9, uBeds) * smoothstep(0.012, 0.030, vHeight));
       float marine = max(smoothstep(0.02, 0.20, -warmth), surfy) * bare * (1.0 - smoothstep(0.0, 0.05, water));
-      albedo = mix(albedo, vec3(0.062, 0.078, 0.034) * (0.55 + coarse.g), marine * close);
+      // Weed, and where it's lava boulders above it
+      float stony = (1.0 - smoothstep(0.7, 0.9, uBeds)) * smoothstep(0.0009, 0.0024, vHeight + (coarse.a - 0.5) * 0.002);
+      vec3 shore = mix(vec3(0.062, 0.078, 0.034) * (0.55 + coarse.g), uRock.rgb * vec3(1.15, 1.25, 1.33) * (0.35 + 1.4 * smoothstep(0.25, 0.75, grain.g * 0.6 + chip.g * 0.4)), stony);
+      albedo = mix(albedo, shore, marine * close);
       if (steep < 0.99) {
         // Turf: rank tussocks, grazed lawns between them, and paler, drier spots
-        float green = (albedo.g - 0.5 * (albedo.r + albedo.b)) / (albedo.g + 0.004);
         float turf = smoothstep(0.02, 0.12, green) * (1.0 - steep);
         vec4 broad = texture(uNoise, q / 0.171);
         float tuft = smoothstep(0.28, 0.78, coarse.g * 0.30 + grain.g * 0.42 + chip.g * 0.32);

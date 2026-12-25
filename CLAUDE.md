@@ -49,7 +49,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
    - Close by, leaves uncover each other all the time. So it knows how far away things were a frame ago
      (`uBefore`: `buffers.lit` is there twice) and only believes what was at the same distance
    - Birds have a negative distance, and leave -100 in the history's alpha: nothing of them is kept
-9. Bloom, eye adaptation (1x1 target; opens wide at night, and by day only where all is in the shade; it
+9. Bloom, eye adaptation (1x1 target; opens wide at night, and by day only where all is dark: in the shade, or
+   straight down over woods and sea; it
    also notes the average colour of the picture, a little of which strays everywhere and keeps shade from
    being pitch black), sharpening, motion blur, grade, grain. Things are blurred along their way for half a
    frame, like on film (`uShutter`). In free flight turning doesn't blur (`uTurned`), only what we fly past;
@@ -113,7 +114,11 @@ Notes
 - Heights are unpacked from the PNG files (`lib/heights.js`), never read off a canvas: Brave, and Firefox
   and Safari in private windows, change what one reads there, and the land is full of spikes
 - Workers decode, and sculpt the two capes from outlines in `lib/sites.js`: the elevation data has
-  no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
+  no cliffs, only ramps that reach a hundred metres out to sea. The outlines are traced from the photographs for
+  a kilometre each way, that of the cliff's top with its height (the data's, 60 m further inland). Close to the
+  towers a formula says how high the plateau is (`KNOWN`), and in the south of Flores, where slopes are broad, the
+  data are right (`sound()`). An outline counts only up to 250 m off, so each cell of a map knows its edges.
+  Inside a cape's radius our outlines say what is sea, outside it the map does.
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
   falls on a cliff in stripes
 - Heights are measured in the middle of cells, so a tile's rim is half a cell past the last of them:

@@ -29,6 +29,7 @@ const coverOf = ({ z, x, y }) => [0, 1, 2, 3].map((i) => {
 });
 const SPLIT = 1.25;          // split a tile when nearer than this many of its widths
 const SITE_SPLIT = 2.4;      // the same where the ground is sculpted: cliffs need a finer mesh
+const HOME = 560;            // m from a lighthouse that photographs are never let go of
 const MAX_REQUESTS = 16;
 const UPLOADS = 2;           // tiles to take in per frame
 const PACE = 3;              // frames from one choice of tiles to the next
@@ -106,12 +107,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       const count = 2 ** z;
       const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / count))) / DEG;
       const dir = latLonToDirection(lat, ((x + 0.5) / count) * 360 - 180);
+      const away = (site) => Math.hypot(...toSite(site, lat, ((x + 0.5) / count) * 360 - 180));
       tile = {
         key, z, x, y, parent, dir,
         center: dir.clone().multiplyScalar(R),
         size: (40030 / count) * Math.cos(lat * DEG),
-        site: z >= 13 ? SITES.find((s) => Math.hypot(...toSite(s, lat, ((x + 0.5) / count) * 360 - 180))
-          < s.radius[1] + (40030 / count) * 700) : null,
+        site: z >= 13 ? SITES.find((s) => away(s) < s.radius[1] + (40030 / count) * 700) : null,
+        home: z === IMAGE_ZOOM && SITES.some((s) => away(s) < HOME),
         state: 'new', mesh: null, photo: null, grid: null, peak: 0, lastUsed: 0, distance: 0, retryAt: 0, failures: 0, shownAt: 0,
       };
       tiles.set(key, tile);
@@ -335,7 +337,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     // A view can need more than that. What was wanted a moment ago will be again
     const since = tiles.size - roots.length > cache * 1.5 ? frame : frame - 120;
     const idle = [...tiles.values()]
-      .filter((t) => t.z > MIN_ZOOM && !(t.z === IMAGE_ZOOM && t.site) && t.state !== 'loading' && t.lastUsed < since && !visible.has(t))
+      .filter((t) => t.z > MIN_ZOOM && !t.home && t.state !== 'loading' && t.lastUsed < since && !visible.has(t))
       .sort((a, b) => a.lastUsed - b.lastUsed || b.z - a.z);
     for (const tile of idle.slice(0, tiles.size - roots.length - cache)) {
       if (tile.mesh) {
