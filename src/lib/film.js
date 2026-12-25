@@ -35,13 +35,12 @@ export const END = LAST + 0.6; // the last card
 export const DURATION = 231;   // while the sound dies away
 
 export const CAPTIONS = [
-  [4.5, 11, 'The Earth, as you know it.'],
-  [38.5, 46, 'The ground falls away from you, over the horizon, forever.'],
-  [49.5, 55.5, 'Now imagine it didn’t.'],
+  [3.5, 9.5, 'The Earth, as you know it.'],
+  [38.5, 45.6, 'The ground falls away from you, over the horizon, forever.'],
+  [47.4, 52.6, 'Now imagine it didn’t.'],
   [75.5, 81.5, 'Straight up, it is still yesterday.'],
-  [83.5, 89.5, 'And someone has left a light on.'],
-  [112, 118.5, 'There are no stars here. Only cities.'],
-  [130.5, 137.5, 'From everywhere on Earth, this is straight up.'],
+  [84.2, 90, 'And someone has left a light on.'],
+  [125.4, 132, 'There are no stars here. Only cities.'],
   [142, 148, 'From here, everywhere is down.'],
   [207, 214.5, 'Straight up, it is already tomorrow.'],
 ];
@@ -89,63 +88,81 @@ const far = (altitude) => -Math.log(altitude / D);
 
 const level = spline([
   [0, near(12500)], [5, near(9600)], [10, near(3400)], [14, near(620)], [18, near(62)], [21.5, near(6.2)],
-  [24.5, near(0.62)], [27.5, near(0.075)], [31, near(0.036)], [34.5, near(0.05)], [38, near(0.092)],
-  [44, near(0.096)], [CUES.lift, near(0.090)], [58, near(0.086)], [66, near(0.090)], [CUES.closed, near(0.096)],
-  [82, near(0.105)], [CUES.leave, near(0.122)], [95, near(0.225)], [CUES.clouds, near(0.82)], [106.5, near(3.6)],
+  [24.5, near(0.62)], [27.5, near(0.075)], [31, near(0.034)], [34.5, near(0.052)], [38, near(0.082)],
+  [43.2, near(0.083)], [CUES.lift, near(0.084)], [58, near(0.0825)], [66, near(0.081)], [CUES.closed, near(0.0805)],
+  [82, near(0.081)], [CUES.leave, near(0.096)], [95, near(0.215)], [CUES.clouds, near(0.82)], [106.5, near(3.6)],
   [112, near(17)], [118, near(125)], [124, near(850)], [131, near(3300)], [CUES.middle, 0], [150, far(3300)], [158, far(760)],
   [165, far(80)], [171, far(9.5)], [CUES.night, far(2.2)], [182, far(0.34)], [186.5, far(0.115)],
-  [CUES.land, far(0.108)], [197, far(0.104)], [CUES.up, far(0.100)], [212, far(0.098)], [LAST, far(0.098)],
+  [CUES.land, far(0.108)], [197, far(0.104)], [CUES.up, far(0.099)], [206, far(0.097)], [209, far(0.095)], [212, far(0.094)], [LAST, far(0.0935)],
 ]);
 
-// Ground position is squeezed the same way: metres near a tower, continents far off
-const SQUEEZE = 0.08;
-const squeeze = (keys) => {
-  const f = spline(keys.map(([t, v]) => [t, Math.asinh(v / SQUEEZE)]));
-  return (t) => Math.sinh(f(t)) * SQUEEZE;
+/**
+ * Where we are round a lighthouse: on which side of it (degrees clockwise from
+ * north), and how far off in km. The score was written to the flashes as they
+ * are seen from the sides in `beat`. If we are elsewhere the lamp is turned by
+ * the difference, so that however we move, it still flashes in time.
+ */
+const about = (site, side, distance, beat) => {
+  const far = spline(distance.map(([t, km]) => [t, Math.log(km)]));
+  const [at, heard] = [spline(side), spline(beat)];
+  return {
+    side: at, distance: (t) => Math.exp(far(t)), lamp: (t) => (at(t) - heard(t)) * DEG,
+    dir(t, target) {
+      const a = at(t) * DEG;
+      const km = Math.exp(far(t));
+      return offsetDirection(site, km * Math.sin(a), km * Math.cos(a), target);
+    },
+  };
 };
-const homeEast = squeeze([
-  [0, 1900], [5, 1500], [10, 620], [14, 130], [18, 18], [21.5, 3.6], [24.5, 1.2], [27.5, 0.62], [31, 0.34],
-  [34.5, 0.17], [38, 0.075], [44, 0.045], [CUES.lift, 0.022], [58, 0.006], [66, -0.006], [CUES.closed, -0.014],
-  [82, -0.018], [CUES.leave, -0.020], [96, -0.02], [104, 0.02],
-]);
-const homeNorth = squeeze([
-  [0, 1100], [5, 700], [10, -120], [14, -160], [18, -46], [21.5, -13.5], [24.5, -5.0], [27.5, -2.3], [31, -1.12],
-  [34.5, -0.47], [38, -0.175], [44, -0.138], [CUES.lift, -0.132], [58, -0.140], [66, -0.146],
-  [CUES.closed, -0.146], [82, -0.146], [CUES.leave, -0.158], [96, -0.26], [104, -0.55],
-]);
-const awayEast = squeeze([
-  [150, -0.6], [165, -0.6], [171, -0.5], [CUES.night, -0.2], [180, 0.10], [184, 0.25], [188, 0.285], [192, 0.262],
-  [197, 0.21], [CUES.up, 0.15], [212, 0.115], [LAST, 0.105],
-]);
-const awayNorth = squeeze([
-  [150, 5], [165, 5], [171, 3.9], [CUES.night, 2.05], [180, 1.02], [184, 0.54], [188, 0.29], [192, 0.13],
-  [197, 0.005], [CUES.up, -0.045], [212, -0.055], [LAST, -0.052],
-]);
+// In from the sea, half way round the tower to face the sea again, close in
+// while the world closes; then up and round to where we began
+const home = about(HOME,
+  [[0, 60], [5, 65], [10, 101], [14, 141], [18, 163], [21.5, 172], [24.5, 178], [27.5, 183], [31, 189], [34.5, 200],
+    [38, 226], [41, 263], [44, 303], [47, 331], [CUES.lift, 344], [56, 350], [CUES.closed, 352], [84, 350], [CUES.leave, 338],
+    [94, 300], [98, 236], [102, 192], [106, 180], [110, 178]],
+  [[0, 2195], [5, 1655], [10, 632], [14, 206], [18, 49], [21.5, 14], [24.5, 5.1], [27.5, 2.35], [31, 1.08],
+    [34.5, 0.42], [38, 0.17], [41, 0.125], [44, 0.108], [47, 0.088], [CUES.lift, 0.075], [58, 0.053], [66, 0.030], [CUES.closed, 0.0165],
+    [82, 0.0155], [CUES.leave, 0.036], [95, 0.14], [CUES.clouds, 0.37], [106, 0.62], [110, 0.7]],
+  [[18, 158.6], [21.5, 165.1], [24.5, 166.5], [31, 163.1], [38, 156.8], [44, 161.9], [CUES.lift, 170.5], [58, 178], [66, 185], [72, 194], [78, 197.5], [82, 197.5],
+    [CUES.leave, 193], [94, 188], [97, 183.5], [104, 178]]);
+// Down from the north, round to see it against the evening on the far side, and
+// in to its foot, where a visitor would stand and look up
+const away = about(AWAY,
+  [[150, -7], [165, -7], [171, -7.3], [CUES.night, -5.6], [180, 5.6], [184, 24.8], [188, 44.5], [192, 63.6],
+    [197, 88.6], [200, 98], [CUES.up, 101], [206, 88], [209, 57], [212, 26], [215, 8], [218, 2], [LAST, 0]],
+  [[150, 5], [165, 5], [171, 3.93], [CUES.night, 2.06], [180, 1.025], [184, 0.595], [188, 0.407], [192, 0.292],
+    [197, 0.2], [200, 0.15], [CUES.up, 0.105], [206, 0.055], [209, 0.024], [212, 0.0155], [216, 0.014], [LAST, 0.0135]],
+  [[150, -7], [165, -7], [171, -7.3], [CUES.night, -5.6], [180, 5.6], [184, 24.8], [188, 44.5], [192, 63.6],
+    [197, 88.6], [CUES.up, 106.7], [206.2, 110.5], [211.4, 105.8], [216.4, 102.2], [LAST, 101.5]]);
 
 // ---- which way ----
 
 const fov = spline([
-  [0, 44], [14, 52], [24, 60], [34, 56], [44, 52], [CUES.lift, 54], [62, 68], [CUES.closed, 76], [CUES.leave, 74],
-  [106, 72], [120, 76], [CUES.middle, 88], [156, 78], [171, 66], [186, 60], [CUES.up, 62], [212, 74], [LAST, 74],
+  [0, 44], [14, 52], [24, 58], [34, 54], [39, 50], [43.2, 44], [CUES.lift, 57], [58, 62], [66, 70], [CUES.closed, 81], [81, 79], [85.6, 50], [CUES.leave, 38], [92.5, 46],
+  [95.5, 62], [100, 70], [106, 72], [120, 78], [130, 88], [CUES.middle, 92], [150, 84], [160, 74], [171, 66], [186, 60], [CUES.up, 62], [206, 72], [209, 80], [211, 80], [213, 70], [216, 48], [219, 39], [LAST, 36],
 ]);
 
 // Beside the first tower: compass heading and pitch, and how far to look at
 // the tower itself, that many degrees off to the side and up
 const homeLook = {
-  heading: spline([[0, -14], [10, -10], [18, -4], [24, -6], [31, -12], [40, -10], [74, 10], [86, 2], [100, 0]]),
-  pitch: spline([[0, -89], [5, -87], [10, -80], [14, -68], [18, -48], [21.5, -27], [24.5, -11], [27.5, -2], [32, 2], [40, 2],
-    [66, 20], [CUES.closed, 33], [79, 52], [84, 80], [87, 87], [100, 87]]),
-  aim: spline([[0, 0], [22, 0], [31, 0.85], [36, 1], [68, 1], [84, 0], [100, 0]]),
-  aside: spline([[0, 0], [31, 3], [38, 7], [44, 9], [CUES.lift, 10], [62, 9], [CUES.closed, 7], [CUES.leave, 0], [100, 0]]),
-  above: spline([[0, 0], [31, -1], [38, -3], [44, 1], [CUES.lift, 5], [58, 13], [66, 23], [CUES.closed, 32], [81, 52], [CUES.leave, 80], [96, 88], [100, 88]]),
+  heading: spline([[0, -14], [10, -12], [18, -8], [21.5, -6], [24.5, -2], [31, 4], [34, 8]]),
+  pitch: spline([[0, -89], [5, -87], [10, -80], [14, -68], [18, -48], [21.5, -27], [24.5, -11], [27.5, -3], [32, 1], [34, 1]]),
+  aim: spline([[0, 0], [24, 0], [32, 1], [36, 1]]),
+  aside: spline([[0, 0], [31, 3], [36, 6], [40, 5], [43.2, 1.5], [47, -7], [CUES.lift, -11], [58, -10], [66, -5], [CUES.closed, 0], [104, 0]]),
+  above: spline([[0, 0], [31, 0], [36, -1], [40, 2], [43.2, 3], [47, 4], [CUES.lift, 4], [54, 6.5], [58, 9.5], [62, 17], [66, 25], [70, 32], [CUES.closed, 35.5], [81, 35.5],
+    [92, 0], [96, -4], [104, -6]]),
 };
 // Beside the second
 const awayLook = {
   heading: spline([[150, 180], [171, 180], [CUES.night, 182], [182, 200], [188, 224], [195, 252], [LAST, 280]]),
-  pitch: spline([[150, -89], [163, -87], [170, -70], [CUES.night, -40], [183, -12], [186.5, -4], [LAST, 0]]),
+  pitch: spline([[150, -89], [160, -88], [165, -75], [170, -55], [CUES.night, -33], [183, -12], [186.5, -4], [200, 14], [204, 20], [206, 30],
+    [208, 45], [210, 59], [212, 73], [214, 85], [216, 92.5], [219, 96], [LAST, 96.5]]),
   aim: spline([[150, 0], [174, 0], [185, 1], [LAST, 1]]),
-  aside: spline([[150, 0], [180, 2], [CUES.land, 8], [197, 9], [CUES.up, 7], [211, 2], [LAST, 1]]),
-  above: spline([[150, 0], [180, 0], [CUES.land, 7], [197, 11], [CUES.up, 17], [207, 40], [212, 72], [216, 84], [LAST, 87]]),
+  hold: spline([[150, 0], [174, 0], [185, 1], [201, 1], [205, 0], [LAST, 0]]), // the same for the pitch alone
+  aside: spline([[150, 0], [180, 2], [CUES.land, 8], [197, 9], [CUES.up, 7], [209, 0], [LAST, 0]]),
+  above: spline([[150, 0], [180, 0], [CUES.land, 7], [197, 11], [CUES.up, 17], [207, 30], [LAST, 30]]),
+  // Over to the middle of Australia, once we look past the point overhead
+  slide: spline([[150, 0], [209, 0], [214, 4], [219, 6.5], [LAST, 6.5]]),
 };
 
 /**
@@ -159,9 +176,9 @@ const middle = (() => {
   const north = new THREE.Vector3(0, 0, -1).applyMatrix4(hollowBasis(HOME));
   north.addScaledVector(ahead, -north.dot(ahead)).normalize();
   const east = new THREE.Vector3().crossVectors(north, ahead);
-  const turn = spline([[84, 177], [88.5, 174], [92.5, 132], [97, 72], [101, 45], [105, 42], [110, 53], [117, 76], [125, 98],
-    [132, 118], [CUES.middle, 134], [147, 150], [155, 165], [163, 176], [170, 194], [CUES.night, 226], [183, 256], [190, 266]]);
-  const aside = spline([[84, 0], [99, 0], [112, 14], [124, 20], [CUES.middle, 12], [152, 0], [190, 0]]);
+  const turn = spline([[97, 62], [101, 45], [105, 42], [110, 53], [117, 76], [125, 98],
+    [132, 118], [CUES.middle, 136], [147, 153], [154, 167], [160, 179], [165, 195], [170, 215], [CUES.night, 237], [183, 258], [190, 266]]);
+  const aside = spline([[99, 0], [108, 3], [114, 2], [120, -8], [126, -22], [132, -21], [CUES.middle, -4], [146, 2], [153, 0], [190, 0]]);
   return (t, target) => {
     const a = turn(t) * DEG;
     const b = aside(t) * DEG;
@@ -175,8 +192,8 @@ const middle = (() => {
 /** Our place in the hollow frame */
 function position(t, target) {
   const s = 1 / (1 + Math.exp(-level(t)));
-  const a = toHollow(offsetDirection(HOME, homeEast(t), homeNorth(t)), 0);
-  const b = toHollow(offsetDirection(AWAY, awayEast(t), awayNorth(t)), 0);
+  const a = toHollow(home.dir(t), 0);
+  const b = toHollow(away.dir(t), 0);
   return target.copy(a).multiplyScalar(1 - s).addScaledVector(b, s);
 }
 
@@ -205,9 +222,24 @@ function lookFrom(look, site, t, view, target) {
   let turn = to.heading + look.aside(t) * DEG - look.heading(t) * DEG;
   turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI;
   const heading = look.heading(t) * DEG + turn * w;
-  const pitch = lerp(look.pitch(t) * DEG, to.pitch + look.above(t) * DEG, w);
-  return target.setFromEuler(new THREE.Euler(Math.min(pitch, 89.9 * DEG), -heading, 0, 'YXZ'));
+  const pitch = lerp(look.pitch(t) * DEG, to.pitch + look.above(t) * DEG, look.hold ? clamp(look.hold(t), 0, 1) : w);
+  target.setFromEuler(new THREE.Euler(pitch, -heading, 0, 'YXZ'));
+  if (look.slide) target.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), look.slide(t) * DEG));
+  return target;
 }
+
+/** Leaning back from the first tower until we look at the second, straight up */
+function lookAcross(view, target) {
+  target.setFromEuler(new THREE.Euler(88 * DEG, -bearingTo(OTWAY, view).heading, 0, 'YXZ'));
+  const { heading, pitch } = bearingTo(ALBERNAZ, view);
+  const light = new THREE.Vector3(Math.sin(heading) * Math.cos(pitch), Math.sin(pitch), -Math.cos(heading) * Math.cos(pitch));
+  return target.premultiply(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, -1).applyQuaternion(target), light));
+}
+
+// Longitude of the sun. A day passes on the way down; it rises at the first
+// tower as we come round it. From then on time runs only a little fast.
+const sun = spline([[0, 125], [3, 112], [6, 45], [9, -20], [12, -62], [16, -86], [20, -96], [24, -101.5], [28, -105.5], [32, -107.2],
+  [43.2, -109.4], [CUES.lift, -110.6], [CUES.closed, -115], [CUES.leave, -119], [190, -144], [DURATION, -145]]);
 
 const p = new THREE.Vector3();
 const p2 = new THREE.Vector3();
@@ -231,16 +263,16 @@ const unease = (() => { // the sum of alarm so far
 export function sampleFilm(time, view) {
   const t = clamp(time, 0, DURATION);
 
-  // Most of the lift shows only once the ground is nearly flat, so hurry there
-  // and take our time over the rest
-  const lift = clamp((t - CUES.lift) / (CUES.closed - CUES.lift), 0, 1);
-  const turn = 0.24;
-  view.bend = lift < turn ? (lift / turn) ** 2.4 - 1 : 1 - (1 - (lift - turn) / (1 - turn)) ** 2.2;
+  // Nothing shows until the ground is flat, so hurry there. Then the edge of
+  // the world climbs out of the sea, and the sky closes at a steady pace.
+  const flat = CUES.lift + 1.8;
+  view.bend = t < flat ? -((1 - clamp((t - CUES.lift) / (flat - CUES.lift), 0, 1)) ** 3)
+    : clamp((t - flat) / (CUES.closed - flat), 0, 1) ** 1.3;
 
   // The far tower isn't quite overhead, so the way there leans a little. Ease
   // onto it while the world closes.
-  const across = smootherstep(t, 44, CUES.closed);
-  offsetDirection(HOME, homeEast(t), homeNorth(t), view.dir);
+  const across = smootherstep(t, CUES.lift, CUES.closed);
+  home.dir(t, view.dir);
   view.altitude = D * Math.exp(level(t));
   if (across > 0) {
     view.altitude = lerp(view.altitude, fromHollow(position(t, p), p2), across);
@@ -248,12 +280,15 @@ export function sampleFilm(time, view) {
   }
   view.fov = fov(t);
 
-  // It is dawn at the first tower and evening at the second. Time runs on a
-  // little while we cross.
-  view.setSun(-23.4, lerp(-121, -144, smoothstep(t, 60, 190)));
+  view.setSun(-23.4, sun(t));
+  view.lamps = [home.lamp(t), away.lamp(t)];
 
-  const [out, back] = [[85, 89], [171, 184]];
-  if (t < out[1]) lookFrom(homeLook, OTWAY, t, view, q);
+  const [out, back] = [[99, 104.5], [171, 184]];
+  if (t < out[1]) {
+    lookFrom(homeLook, OTWAY, t, view, q);
+    const up = smootherstep(t, 81, 85.2) * (1 - smootherstep(t, 88.9, 98.6));
+    if (up > 0) q.slerp(lookAcross(view, q2), up);
+  }
   if (t > back[0]) lookFrom(awayLook, ALBERNAZ, t, view, q);
   if (t > out[0] && t < back[1]) {
     middle(t, q2).premultiply(new THREE.Quaternion().setFromRotationMatrix(inverse.copy(hollowBasis(view.dir)).transpose()));
@@ -267,7 +302,7 @@ export function sampleFilm(time, view) {
   return {
     t,
     caption: line?.[2] ?? '',
-    fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST - 5, LAST - 0.6)),
+    fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST - 3.8, LAST - 0.1)),
     ended: t > END,
     // How uneasy the birds are, and for how long they have been
     alarm: alarm(t),

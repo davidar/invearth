@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { EARTH_RADIUS as R, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
 import { bendChunk, liftChunk } from '../shaders/world.js';
-import { terrainVertex, terrainFragment } from '../shaders/terrain.js';
+import { terrainVertex, terrainFragment, ROCKY } from '../shaders/terrain.js';
 import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
 
@@ -625,6 +625,8 @@ function lampTexture({ lights, size }) {
 const lightless = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat);
 lightless.needsUpdate = true;
 
+const CAPES = SITES.map((site) => ({ site, at: latLonToDirection(site.lat, site.lon).multiplyScalar(R) }));
+
 const white = new THREE.DataTexture(new Uint8Array([128, 128, 0, 255]), 1, 1);
 white.needsUpdate = true;
 
@@ -642,7 +644,7 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
   slopes.generateMipmaps = true;
   slopes.needsUpdate = true;
 
-  const { site } = tile;
+  const cape = tile.z < 13 ? null : CAPES.find(({ at }) => at.distanceTo(tile.center) < ROCKY + tile.size);
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     uniforms: {
@@ -666,8 +668,9 @@ function buildMesh(tile, { positions, heights, slope, n }, shared) {
       uStreetWindow: { value: new THREE.Vector3(0, 0, 1) },
       uParentStreets: { value: white },
       uParentStreetWindow: { value: new THREE.Vector3(0, 0, 1) },
-      uBeds: { value: site?.beds ?? 0 },
-      uRock: { value: new THREE.Vector4(...(site?.rock ?? [0.2, 0.18, 0.15]), site ? 1 : 0) },
+      uCape: { value: cape ? cape.at.clone().sub(tile.center) : new THREE.Vector3() },
+      uBeds: { value: cape?.site.beds ?? 0 },
+      uRock: { value: new THREE.Vector4(...(cape?.site.rock ?? [0.2, 0.18, 0.15]), cape ? 1 : 0) },
     },
     vertexShader: terrainVertex,
     fragmentShader: terrainFragment,

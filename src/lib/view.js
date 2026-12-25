@@ -13,6 +13,7 @@ export class View {
     this.bend = 1;    // -1 Earth as we know it, 0 flat, +1 inside out
     this.sun = latLonToDirection(0, 0);
     this.exposureBias = 1;
+    this.lamps = [0, 0]; // how far each lighthouse's lamp is turned from its usual time
   }
 
   get k() {

@@ -72,7 +72,7 @@ async function init() {
     getGroundHeight: ground,
     onInput(kind) {
       wake();
-      if (jump?.dark) jump.since = 0; // can't wait
+      if (jump?.dark) jump.since = -Infinity; // can't wait
       if (kind === 'click') body.classList.remove('hidden');
       if (mode === 'explore') score.wake();
       if (mode !== 'film' || recorder.isRecording) return;
@@ -279,6 +279,11 @@ async function init() {
     if (document.hidden && mode === 'film' && !paused) { waiting = true; pause(true); }
     else if (!document.hidden && waiting) { waiting = false; pause(false); keepAwake(); }
   });
+  // Phones take the graphics card away from pages in the background, and all that was on it is lost
+  canvas.addEventListener('webglcontextrestored', () => {
+    if (mode === 'explore') history.replaceState(null, '', link());
+    location.reload();
+  });
   $('play').onclick = () => { playFilm(); $('play').blur(); };
   $('explore').onclick = () => { goTo(PLACES[0]); $('explore').blur(); };
 
@@ -413,7 +418,7 @@ async function init() {
         fade = 0;
         jump.since ??= performance.now(); // not before the first frame is done: it may have shaders to compile
         const waited = performance.now() - jump.since;
-        if ((waited > 400 && isReady() && (city.isSettled || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; }
+        if ((waited > 400 && isReady() && (city.isSettled || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; wake(); }
       } else {
         fade *= smoothstep(jump.t, 0, 1.2);
         if (jump.t > 0.6) name('');
@@ -515,7 +520,7 @@ async function init() {
   let raised = false;
   let patience = 5;      // looks before we try for more
   function adapt(ms) {
-    if (!adaptive || document.hidden || ms > 250) return;
+    if (!adaptive || document.hidden || jump?.dark || ms > 250) return;
     recent.push(Math.min(ms, 50));
     const mean = (n) => recent.slice(-n).reduce((sum, v) => sum + v, 0) / n;
     if (recent.length > 3) pace = clamp(mean(4), 1000 / 60, pace);

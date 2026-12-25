@@ -12,5 +12,5 @@ export const PLACES = [
   { name: 'Paris before dawn', lat: 48.8465, lon: 2.258, above: 0.8, heading: 63, pitch: -1, sun: [14, 143] },
   { name: 'The Alps', lat: 46.005, lon: 7.765, above: 1.1, heading: 246, pitch: 4, sun: [15, 62] },
   { name: 'Nile by night', lat: 26, lon: 32.3, alt: 150, heading: -20, pitch: -15, sun: [-20, -145] },
-  { name: 'Centre of the world', lat: 10, lon: -140, alt: 5600, heading: 40, pitch: -30, sun: [-12, -150] },
+  { name: 'Centre of the world', lat: 10, lon: -140, alt: 5600, heading: 40, pitch: -30, bend: 1, sun: [-12, -150] },
 ];

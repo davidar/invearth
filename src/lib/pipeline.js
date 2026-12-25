@@ -50,7 +50,7 @@ export function createPipeline(renderer, maps, level = 2) {
     uK: u(0), uAlt: u(0), uFrame: u(new THREE.Matrix3()), uSun: u(new THREE.Vector3()),
     uTime: u(0), uCamRot: u(new THREE.Matrix3()), uTan: u(new THREE.Vector2()),
     uJitter: u(new THREE.Vector2()), uResolution: u(new THREE.Vector2()), uFrameIndex: u(0),
-    uPixel: u(0.001), uAirDensity: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uNoise: u(createNoise(gpu)), uBlue: u(blue),
+    uPixel: u(0.001), uAirDensity: u(1), uAirAbove: u(1), uStars: u(1), uCloudMap: u(maps.clouds), uCloudDrift: u(0.05), uNoise: u(createNoise(gpu)), uBlue: u(blue),
   };
 
   // --- shadow maps: three cascades sharing one texture ---
@@ -444,9 +444,11 @@ export function createPipeline(renderer, maps, level = 2) {
     const { lerp, smoothstep } = THREE.MathUtils;
     const high = smoothstep(Math.log10(view.altitude), 1.3, 3);
     shared.uAirDensity.value = lerp(lerp(0.78, 0.36, high), lerp(0.42, 0.24, high), smoothstep(view.bend, -0.6, 0.6));
-    // The day sky drowns the stars, unless we're above it
-    shared.uStars.value = Math.max(1 - THREE.MathUtils.smoothstep(view.sunAltitude, -16, -4),
-      THREE.MathUtils.smoothstep(view.altitude, 30, 120));
+    // When the sun is low here, the day overhead outshines our own sky by far
+    shared.uAirAbove.value = lerp(1, lerp(0.22, 1, smoothstep(view.sunAltitude, 8, 35)), smoothstep(view.bend, 0.1, 0.8) * (1 - high));
+    // The day sky drowns the stars, unless we're above it. The last of the sky, as the world closes, is full of them.
+    shared.uStars.value = Math.max(1 - smoothstep(view.sunAltitude, -16, -4), smoothstep(view.altitude, 30, 120),
+      6 * smoothstep(view.bend, 0.35, 0.8));
     draw(panorama, sky);
 
     const cu = composite.uniforms;

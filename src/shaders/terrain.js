@@ -1,5 +1,7 @@
 import { bendChunk, liftChunk, toneChunk } from './world.js';
 
+export const ROCKY = 1.6; // km from the lighthouses that cliffs are drawn as bare rock
+
 export const terrainVertex = /* glsl */ `
   ${bendChunk}
   ${liftChunk}
@@ -43,7 +45,8 @@ export const terrainFragment = /* glsl */ `
   uniform vec2 uQuadrant;
   uniform vec2 uCoarse;        // whether this tile, and its parent, are the low-zoom imagery
   uniform float uHasParent;
-  uniform vec4 uRock;          // colour of bare cliffs, and how much to use it
+  uniform vec3 uCape;          // the lighthouse, seen from the tile's centre
+  uniform vec4 uRock;          // colour of bare cliffs near it, and how much to use it
   uniform float uBeds;         // layered sandstone, or columns of lava
   uniform vec2 uVeiled;        // the photograph, and its parent's: 1 may be faded near the sea, 2 is certain of its water
   uniform sampler2D uStreets;  // street lights: sodium, white
@@ -133,7 +136,9 @@ export const terrainFragment = /* glsl */ `
       vec4 grain = texture(uNoise, q / 0.0078125);
       vec4 coarse = texture(uNoise, q / 0.0625);
       float slant = 1.0 - dot(normal, dir);
-      float steep = smoothstep(0.16, 0.34, slant + (coarse.b - 0.5) * 0.14) * uRock.a;
+      // Fading out along the coast: if whole tiles had it or not, cliffs would change at their edges
+      float bare = uRock.a * (1.0 - smoothstep(0.7, ${ROCKY.toFixed(1)}, distance(vRel, uCape)));
+      float steep = smoothstep(0.16, 0.34, slant + (coarse.b - 0.5) * 0.14) * bare;
       vec4 chip = texture(uNoise, q / 0.0021);
       float near = 1.0 - smoothstep(0.0003, 0.0014, px);
       // Every kind of relief is level on average, or there'd be a step wherever one
@@ -172,7 +177,7 @@ export const terrainFragment = /* glsl */ `
       albedo *= 1.0 + close * ((grain.a - 0.5) * 0.7 + (coarse.b - 0.45) * 0.3);
       // Black and wet where the waves reach
       float dry = smoothstep(0.0015, 0.0062, vHeight + (coarse.a - 0.5) * 0.004);
-      albedo = mix(min(albedo, vec3(0.055, 0.050, 0.045)) * (0.4 + grain.g), albedo, max(dry, 1.0 - uRock.a * close));
+      albedo = mix(min(albedo, vec3(0.055, 0.050, 0.045)) * (0.4 + grain.g), albedo, max(dry, 1.0 - bare * close));
     }
     // Out here, since there are no derivatives across the edge of a branch
     normal = normalize(mix(normal, bump(normal, vRel, relief * close), close));

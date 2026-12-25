@@ -300,6 +300,7 @@ export function createLighthouses(shared) {
   // For lighting: where the lamps are, how bright, and where their beams point
   shared.uLamp = { value: SITES.map(() => new THREE.Vector4(0, 0, 0, 0)) };
   shared.uLampGlint = { value: [0, 0] };
+  shared.uLampStar = { value: [0, 0] };
   shared.uBeam = { value: Array.from({ length: 7 }, () => new THREE.Vector4(0, 0, 0, 0)) };
   const sites = SITES.map((site) => {
     const dir = latLonToDirection(site.lat, site.lon);
@@ -359,7 +360,7 @@ export function createLighthouses(shared) {
         const east = new THREE.Vector3().crossVectors(north, up);
         let glint = 0;
         beams.forEach((start, i) => {
-          const a = 2 * Math.PI * ((time - start) / turn);
+          const a = 2 * Math.PI * ((time - start) / turn) + view.lamps[SITES.indexOf(s.site)];
           beam.copy(north).multiplyScalar(Math.cos(a)).addScaledVector(east, Math.sin(a));
           const slot = shared.uBeam.value[(s.site === OTWAY ? 0 : 3) + i];
           slot.set(beam.x, beam.y, beam.z, night * (1 - THREE.MathUtils.smoothstep(range, 150, 400)));
@@ -369,12 +370,14 @@ export function createLighthouses(shared) {
           const off = flat.length() < 0.05 ? 1 : Math.acos(THREE.MathUtils.clamp(flat.normalize().dot(beam), -1, 1));
           const since = (time - start - 0.15) / turn;
           const wink = (since - Math.round(since)) * turn;
-          glint += far ? Math.exp(-((wink / 0.19) ** 2)) : Math.exp(-((off / 0.055) ** 2));
+          glint += far ? Math.exp(wink < 0 ? -((wink / 0.07) ** 2) : -wink / 0.36) : Math.exp(-((off / 0.055) ** 2));
         });
         s.uniforms.uFlash.value = Math.min(1, glint);
         shared.uLamp.value[SITES.indexOf(s.site)].set(s.lamp.x, s.lamp.y, s.lamp.z, lit);
         // By day it takes more to be noticed from half a world away
-        shared.uLampGlint.value[SITES.indexOf(s.site)] = glint * lit * (far ? 1 + 5 * THREE.MathUtils.smoothstep(mu, 0, 0.35) : 1);
+        const notice = far ? 1 + 8 * THREE.MathUtils.smoothstep(mu, 0, 0.35) : 1;
+        shared.uLampGlint.value[SITES.indexOf(s.site)] = glint * lit * notice;
+        shared.uLampStar.value[SITES.indexOf(s.site)] = lit * notice;
       }
     },
   };

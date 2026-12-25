@@ -23,6 +23,7 @@ export const compositeFragment = /* glsl */ `
   uniform float uHasMercator;
   uniform float uStars;
   uniform float uAirDensity;
+  uniform float uAirAbove;            // how much of it there is overhead
 #ifndef PANORAMA
   uniform sampler2D uGAlbedo;         // sqrt of colour; a: depth of water, or glow
   uniform sampler2D uGNormal;         // Earth frame; w: 0..1 water, 2 built, 3 leaves
@@ -41,6 +42,7 @@ export const compositeFragment = /* glsl */ `
   uniform int uAround;                // looks around for what hides the sky; 0: none
   uniform vec4 uLamp[2];              // lanterns, in the bent world; w: whether lit
   uniform float uLampGlint[2];        // how squarely a beam points at us
+  uniform float uLampStar[2];         // and what's left of it between beams, from far away
   uniform vec4 uBeam[7];              // directions; three from the first lamp, four from the second
   uniform vec4 uShip[5];              // from the camera on the ground's own map, km; heading
   uniform vec2 uShipSize[5];          // length km, speed km/s
@@ -304,6 +306,8 @@ export const compositeFragment = /* glsl */ `
       // Only the lowest air is misty. And the higher we are the larger than life:
       // a slow star, turning on the sea
       float murk = exp(-min(t, 7.0 / max(abs(rd.y), 0.04)) / 40.0) * (1.0 + 0.10 * t) * (1.0 + 4.5 * smoothstep(1.5, 24.0, t));
+      // Right over our heads it dazzles
+      murk *= 1.0 + 9.0 * exp(-t * t / 0.00022);
       sum += LAMP * b.w * phase * mist * exp(-q) * part / (r * sqrt(sin2 + 0.008)) * exp(-s / (3.0 + 0.07 * t)) * murk;
     }
     return sum * 0.00042;
@@ -316,12 +320,20 @@ export const compositeFragment = /* glsl */ `
       if (uLamp[i].w <= 0.0) continue;
       vec3 v = uLamp[i].xyz - ro;
       float d = length(v);
-      if (d > tEnd * 1.0005 + 0.004) continue;
+      // The rays of a far one reach over ground that's a little nearer
+      if (d > tEnd * (d > 400.0 ? 1.25 : 1.0005) + 0.004) continue;
       float off = length(cross(rd, v / d)) + (dot(rd, v) < 0.0 ? 10.0 : 0.0);
       if (d > 400.0) {
-        // A lone spark on the far side of the world, a little larger than life
-        float size = max(0.0021, pixel * 1.2) * (0.85 + 0.22 * uLampGlint[i]);
-        sum += LAMP * uLampGlint[i] * (exp(-off * off / (size * size)) * 9.0 + 0.55 * exp(-off / (size * 2.6)));
+        // A lone star on the far side of the world, larger than life. It never
+        // quite goes out, and throws rays when a beam comes round.
+        if (off > 0.3) continue;
+        vec3 us = rd * uCamRot, it = v * uCamRot;
+        vec2 o = us.xy / us.z - it.xy / it.z;
+        vec2 ray = abs(mat2(0.966, 0.259, -0.259, 0.966) * o);
+        float glint = uLampGlint[i], size = max(0.0017, pixel * 1.1), burst = min(glint, 1.5);
+        float rays = exp(-ray.x / (size * 0.5) - ray.y / (size * (2.0 + 13.0 * burst))) + exp(-ray.y / (size * 0.5) - ray.x / (size * (2.0 + 13.0 * burst)));
+        sum += LAMP * (exp(-off * off / (size * size)) * (24.0 * glint + 5.0 * uLampStar[i])
+          + glint * (6.0 * rays + 0.9 * exp(-off / (size * 3.0)) + 0.16 * exp(-off / (size * 16.0))));
         continue;
       }
       // From high up it never quite goes out: the star we steer by
@@ -506,7 +518,8 @@ export const compositeFragment = /* glsl */ `
     float chance = exp(-dot(need, need) / (2.0 * s2)) / (2.0 * PI * s2);
     float fh = 0.02 + 0.98 * pow(1.0 - max(dot(L, h), 0.0), 5.0);
     float hide = 1.0 / ((1.0 + 0.6 * sigma / max(dot(v, g.up), 0.01)) * (1.0 + 0.9 * sigma / max(mu, 0.02)));
-    hide *= mix(1.0, 0.6, smoothstep(500.0, 3000.0, t));
+    // Across the world it would paint every cloudless coast in metal
+    hide *= mix(1.0, 0.16, smoothstep(700.0, 5000.0, t));
     vec3 glitter = direct * fh * min(chance * hide / (4.0 * max(nv, 0.06) * hu * hu * hu * hu), 60.0)
                  * smoothstep(-0.02, 0.04, mu);
 
@@ -806,6 +819,7 @@ export const compositeFragment = /* glsl */ `
       float phaseM = 0.1193662 * (1.0 - gm * gm) * (1.0 + c * c)
                    / ((2.0 + gm * gm) * pow(1.0 + gm * gm - 2.0 * gm * c, 1.5));
       float prev = 0.0;
+      float density = uAirDensity * mix(1.0, uAirAbove, smoothstep(0.04, 0.6, rd.y));
       for (int i = 1; i <= uAirSteps; i++) {
         float u = float(i) / float(uAirSteps);
         float w = warp > 0.0 ? u * u : (warp < 0.0 ? 1.0 - (1.0 - u) * (1.0 - u) : u);
@@ -816,8 +830,8 @@ export const compositeFragment = /* glsl */ `
         Place g = locate(ro + rd * t);
         if (g.a > PI) continue;
         float h = max(g.h, 0.0);
-        vec3 sR = uAirDensity * BETA_R * exp(-h / H_R);
-        float sM = uAirDensity * BETA_M * exp(-h / H_M);
+        vec3 sR = density * BETA_R * exp(-h / H_R);
+        float sM = density * BETA_M * exp(-h / H_M);
         vec3 ext = sR + sM * 1.1;
         float mu = dot(g.dir, uSun);
         vec3 sun = sunTransmittance(mu, h);
