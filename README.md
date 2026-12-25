@@ -12,8 +12,9 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 - **Real geography** - Satellite imagery and terrain for the whole planet, streamed as you fly. The two capes and their lighthouses are modelled by hand, and flash with their real rhythms
 - **Real light** - Scattering, long shadows, light shafts, and the sun where it should be. The far side of the world lights the night
 - **Weather** - Clouds you can fly through, whole weather systems overhead, lightning, aurora
-- **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it
-- **Life** - Bushes and grass wherever the photographs show them, birds, ships with their wakes, aircraft with their trails
+- **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it and whatever stands beside it
+- **Cities** - Streets and buildings as they are on the map, with their lights on at night and the clouds glowing above them
+- **Life** - Bushes and grass wherever the photographs show them, gulls, ships with their wakes, aircraft with their trails
 - **Names** - Where you are, what's ahead of you, and what is hanging over your head
 - **A score** - Written for the film and synthesised from scratch. Its three notes never resolve, until the far lighthouse gives the fourth
 
@@ -34,7 +35,11 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 | **P** / **V** | Photo / record the film |
 | **M** / **H** | Mute / hide the interface, until you click |
 
+On a touch screen, drag to look around, fly with the pad, and pinch to go up or down.
+
 It needs WebGL2. Detail and resolution adjust themselves to your graphics; `?level=0` to `2` and `?scale=1` pin them.
+
+`demo.mp4` is the same film with more detail than can be drawn in real time, made with `tools/render-film.mjs`.
 
 ## Run Locally
 
@@ -69,13 +74,13 @@ The repo includes a GitHub Actions workflow for automatic deployment:
 
 - [Three.js](https://threejs.org/) and WebGL2 shaders
 - [Vite](https://vitejs.dev/)
-- [Mapbox](https://www.mapbox.com/) satellite imagery and terrain
+- [Mapbox](https://www.mapbox.com/) satellite imagery, terrain, streets and buildings
 - Web Audio, and a small synthesiser in `tools/score`
 
 ## Credits
 
 - Satellite imagery: [Mapbox](https://www.mapbox.com/about/maps/), [OpenStreetMap](https://www.openstreetmap.org/copyright), [Maxar](https://www.maxar.com/)
-- Clouds, night lights and globe: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0)
+- Clouds, night lights and globe: [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0). The map of clouds is retouched in places
 - Type: [TeX Gyre Pagella](https://www.gust.org.pl/projects/e-foundry/tex-gyre/pagella) (GUST Font License), a few letters of it
 - The lighthouses: [Cape Otway](https://en.wikipedia.org/wiki/Cape_Otway_Lighthouse), Australia, and [Ponta do Albernaz](https://en.wikipedia.org/wiki/Lighthouse_of_Ponta_do_Albernaz), Flores, Azores
 - Concept inspired by Dyson sphere visualizations and inverted world art

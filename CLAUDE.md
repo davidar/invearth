@@ -26,33 +26,41 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 
 ## A frame (lib/pipeline.js, shaders/composite.js, shaders/passes.js)
 1. Terrain, plants, buildings, birds into a G-buffer: sqrt(albedo), Earth-frame normal + what it
-   is, distance. In two depth ranges: one depth buffer can't span a railing and a continent
+   is, distance. In two depth ranges: one depth buffer can't span a railing and a continent. What
+   goes in which is decided by depth, not distance, or the ground has a gap where they meet
 2. Three sun shadow maps in one texture; in the far ones shallower tiles stand in for deep ones
 3. The sea: FFT waves (lib/sea.js), a mesh in rings around the camera, its own small buffer
 4. Volumetric clouds near the camera, with their own temporal filter
 5. The sky (or the far side of the world) as a small map, for light and reflections
 6. Composite: ground, sea, surf, city lights, flat distant clouds, aurora, air, beams, sun, stars.
+   First find out what's at a pixel, then draw land, sea and what they mirror, each in one place.
    Alpha carries a distance for step 8
 7. Lights of ships and aircraft
-8. Temporal filter. With constant bend the world rolls rigidly, so reprojection is one matrix
-   computed in doubles; while bending it goes through `locate()`
+8. Temporal filter. While the world is whole (bend -1 or 1) it rolls rigidly, so reprojection is
+   one matrix computed in doubles; flat, half open or bending it goes through `locate()`
 9. Bloom, eye adaptation (1x1 target; only opens wide at night), grade, grain
 
 Notes
-- Clouds hand over from volumetric to flat between 200 and 340 km; both read the same map
+- Clouds hand over from volumetric to flat between 200 and 340 km. Both read the same map and have
+  the same billows in the same places (`billows()`). Volumetric ones are drawn small, and smoothed
+  only on their own side of an edge, or a ridge in front of them gets a bright outline
+- By night the light comes from the day on the far side: `dayside()`. Before the world has closed,
+  call it the moon. Towns light the clouds above them: `townGlow()`
+- In the normal's w exactly 0 is land, 0.012 to 1 water, and there must be nothing in between:
+  street light and depth of water share the albedo's alpha
 - A hollow-world ray meets air twice, near you and at the far side: two `march()` calls
 - Light is linear until `finalFragment`
 - `uAirDensity` thins the air in the hollow world and from high up, or haze would hide the land
 - `level` (0 to 2) is how much detail to draw: chosen by timing the title at start-up, lowered if
   frames run slow, and resolution adapts within it. `?level=` and `?scale=1` pin them. Level 3 is
-  for rendering video and never chosen live
+  for rendering video and never chosen live, but tables by level need a fourth entry for it
 - Below level 2 the shadow maps take turns, the sea takes a few frames over a new surface when seen
   from higher up, and targets are half floats. `offline` frames never spread work, so that stills
   and video always come out the same
 - `use()` compiles every shader before the title shows. Anything drawn later for the first time
   would make the film falter
-- Water and coated glass reflect what's on screen (`reflection()`), then the small sky map.
-  `openness()` darkens corners. Both cost nothing at level 0
+- Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
+  picture), then the small sky map. `openness()` darkens corners. Both cost nothing at level 0
 - In the hollow world a ray that never leaves the air is split at its highest point, or clouds near
   the horizon get a dead straight edge
 
@@ -60,8 +68,15 @@ Notes
 - Mapbox quadtree z3-z18 (z20 on the capes), streamed around the camera and the film's path ahead
 - A tile is replaced only when all 4 children are ready, and children melt out of their parent
 - Workers decode, and sculpt the two capes from outlines in `lib/sites.js`: the elevation data has
-  no cliffs. Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8
-  bits, light falls on a cliff in stripes
+  no cliffs. Inside a cape's radius our outlines say what is sea, outside it the map does.
+  Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
+  falls on a cliff in stripes
+- The mesh is coarser than the coast. Where it climbs out of the water, that's shore (`ashore` in
+  shaders/terrain.js), and looks like the photograph further uphill
+- Near the capes steep ground is painted as bare rock, fading out along the coast (`ROCKY`). Never
+  decide such things by the tile: they'd change along its edges
+- Below level 2 a tile is drawn with every second, fourth or eighth row of its mesh where that's off
+  by less than a pixel (`weaveFor()`). Never by more than 100 m, or it reaches up to the clouds
 - Land is drawn taller from high up, true to life near the ground, and high mountains are
   stretched much less than hills: `lift()`, in both terrain.js and shaders/world.js
 - Vertices are relative to the tile centre: float32 is too coarse at Earth scale
@@ -75,11 +90,15 @@ Notes
   exploring. No plants grow where a building stands: footprints are blanked out of the plants' map
 
 ## The rest
-- `lib/film.js` - The film: path, captions, timing. `lib/view.js` - Camera state
+- `lib/film.js` - The film: path, captions, timing. Beside a lighthouse we are so many degrees round
+  it, so far off (`about()`). The score's chords fall on the flashes as seen from the sides in
+  `beat`; wherever we really are, `view.lamps` turns the lamp by the difference. So the path can
+  change and the music stays right. `lib/view.js` - Camera state
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
-  `lib/plants.js` - Bushes and grass, instanced where the photograph is green; blocks that look
-  alike are drawn all at once, and those on bare ground skipped: tile workers mark where anything
-  could grow (`plots`). `lib/birds.js`, `lib/traffic.js`
+  `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
+  green; blocks that look alike are drawn all at once, and those on bare ground or out of sight
+  skipped: tile workers mark where anything could grow, and how high that is (`plots`).
+  `lib/birds.js` - Gulls, which take fright and leave as the horizon lifts. `lib/traffic.js`
 - `lib/score.js` plays `public/audio`; the film's clock follows it. The music is made by
   `tools/score` (`publish.sh` renders and encodes it all, about a minute)
 - `lib/controls.js` - Flying, by mouse, keys or touch. We keep to the height we chose, and hills
@@ -89,8 +108,12 @@ Notes
 - `lib/gazetteer.js` - Names, for the corner of the screen: where we are, what's in the middle of the
   view (`view.depth`, `view.ahead()`) and what's overhead. `readings` in main.js take turns, so that
   no frame pays for them all. New names need letters that are in `public/fonts/serif.woff2`
+- `public/textures/earth_clouds*.jpg` are retouched: two storms off Mexico had flat, cut-off tops, and
+  the ice of East Antarctica was down as cloud
 - Phones start at level 0 with a smaller cloud map. Touch screens get a pad to fly with; what's
   different about them is under "Touch" in style.css. An upright screen sees more (`view.opening`)
+- A phone may take the graphics card away from a page in the background. All that was on it is lost,
+  so when it's given back the page reloads, and flying goes on where it was
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, 16 moments blended into each
   frame, the sun moving across its disc between them. About an hour
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
@@ -118,8 +141,17 @@ Notes
 12. **Never read back from the GPU**, or ask a program anything after the start: each such question
    waits for all work in flight. Three does it by itself on a program's first use, and goes over
    every point of a mesh it has no bounding sphere for, even one it isn't to cull
-13. **As the world passes through flat** (about 55.8 s) rays run for a million km. Check that moment
+13. **As the world passes through flat** (about 51.8 s) rays run for a million km. Check that moment
    after touching anything that divides by uK
+14. **A first visit waits for every shader to compile.** Functions are written out wherever they're
+   called and loops of a fixed length unrolled: NVIDIA's compiler once took ten seconds over the composite.
+   Call the big ones from one place only, and write loops up to `n * uOne`
+15. **At low resolution it's triangles that cost**, not pixels. Count them (`renderer.info`) before
+   making a shader cheaper
+16. **Stills don't show everything.** They load only what the view needs. The running film loads for
+   the views ahead too, so its tiles split earlier, and seams can show that no still has
+17. **What differs from wall to wall must be `flat`** (city): interpolated, it changes a little across
+   a wall, and windows flicker
 
 ## Locations
 - Cape Otway Lighthouse, Victoria: -38.856762, 143.511926. Three flashes every 18 s
