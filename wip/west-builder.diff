@@ -1,0 +1,13 @@
+--- src/lib/builder.js
++++ west/src/lib/builder.js
+@@ -8,6 +8,10 @@
+   courses: 11,    // great blocks laid in steps, as on a pyramid
+   facade: 12,     // glass between posts. uv: metres along and up; vary: how wide a pane is, in tens of metres
+   road: 13,       // asphalt with traffic: use road()
++  // Side by side: uv counts them
++  slabs: 15,      // great slabs of stone, or steps
++  tiles: 16,      // glazed, on ribs that fan out from a foot. uv: also metres up the rib
++  panes: 17,      // dark glass between bars, with lamps on behind it by night. vary: how brightly, 0 to 1; uv: also metres up from there
+   bulb: 14,       // a lamp, shining by night in its own colour; vary: how brightly, 0 to 1
+   // Those one can see through, drawn apart from the rest
+   lattice: 20,    // bars that cross. uv: metres along and up; vary: how wide the crossings are, in tens of metres

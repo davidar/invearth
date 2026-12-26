@@ -1,0 +1,38 @@
+--- src/lib/builder.js
++++ east/src/lib/builder.js
+@@ -92,13 +92,6 @@
+     this.quad(at(q, ...r[3]), at(q, ...r[2]), at(q, ...r[1]), at(q, ...r[0]), color, made);
+   }
+ 
+-  /** A lamp, by its middle and its sizes. By night one sees it from as far off as it's bright: 0 to 1 for a window's worth, 4 for a street lamp */
+-  bulb([x, y, z], [w, h, d], color, bright = 0.5) {
+-    const tips = [[w, 0, 0], [-w, 0, 0], [0, h, 0], [0, -h, 0], [0, 0, d], [0, 0, -d]];
+-    const i = tips.map(([u, v, s]) => this.vertex([x + u / 2, y + v / 2, z + s / 2], [u, v, s], color, MADE.bulb, bright, [(w + h + d) / 6, 0]));
+-    for (const [a, c, e] of [[0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0], [4, 3, 0], [1, 3, 4], [5, 3, 1], [0, 3, 5]]) this.index.push(i[a], i[c], i[e]);
+-  }
+-
+   /** Turn an outline of [radius, height] about the y axis, bottom to top */
+   lathe(outline, color, made = 0, sides = 48, smooth = true) {
+     this.part++;
+@@ -220,10 +213,9 @@
+ 
+   /**
+    * A road along a line of points [x, y, z] on its surface, with traffic, and lit by night.
+-   * `left`: they drive on the left there. It has no thickness: put something under it. A road of
+-   * one lane is driven the way the points go. `lane` is how wide they are, m
++   * `left`: they drive on the left there. It has no thickness: put something under it
+    */
+-  road(points, width, { lanes = 4, lamps = true, left = false, lane = 3.4, color = [0.055, 0.055, 0.058] } = {}) {
++  road(points, width, { lanes = 4, lamps = true, left = false, color = [0.055, 0.055, 0.058] } = {}) {
+     this.part++;
+     const n = points.length;
+     const vary = lanes - (lamps ? 0 : 0.5);
+@@ -235,7 +227,7 @@
+       const [rx, rz] = [(-(b[2] - a[2]) / len) * (width / 2), ((b[0] - a[0]) / len) * (width / 2)]; // to the right
+       const [x, y, z] = points[i];
+       if (i) along += Math.hypot(x - points[i - 1][0], y - points[i - 1][1], z - points[i - 1][2]);
+-      const s = (left ? 1 : -1) * (3.4 / lane); // the shader knows only one width
++      const s = left ? 1 : -1;
+       const now = { l: [x - rx, y, z - rz], r: [x + rx, y, z + rz], uv: [[along, (-s * width) / 2], [along, (s * width) / 2]] };
+       if (last) this.quad(last.l, last.r, now.r, now.l, color, MADE.road, vary, [last.uv[0], last.uv[1], now.uv[1], now.uv[0]]);
+       last = now;

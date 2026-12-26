@@ -1,0 +1,94 @@
+--- src/shaders/props.js
++++ east/src/shaders/props.js
+@@ -1,4 +1,5 @@
+ import { bendChunk } from './world.js';
++import { wavesChunk } from './sea.js';
+ 
+ export const propVertex = /* glsl */ `
+   ${bendChunk}
+@@ -11,21 +12,13 @@
+   out vec3 vNormal;
+   out vec3 vLocal;
+   flat out vec2 vMade;
+-  uniform float uPixel;     // its angle
+-  uniform float uNight;
+   void main() {
+     vColor = aColor * aColor;
+     vAt = position;
+     vRun = aRun;
+     vNormal = normal;
+     vMade = aMade;
+-    if (aMade.x == 14.0 && aRun.x > 0.0) {
+-      // By night no lamp is smaller than a pixel, or one would lose sight of it. Its normals point away from its middle
+-      float grown = max(1.0, length((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition) * uPixel * 1000.0 / aRun.x);
+-      vAt += normal * aRun.x * (grown - 1.0) * uNight;
+-      vMade.y = (vMade.y + 0.25) / grown - 0.25;
+-    }
+-    vec3 p = bendPoint((modelMatrix * vec4(vAt, 1.0)).xyz);
++    vec3 p = bendPoint((modelMatrix * vec4(position, 1.0)).xyz);
+     vLocal = p - cameraPosition;
+     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+   }
+@@ -38,6 +31,16 @@
+   }
+ `;
+ 
++/** For blanking out where they stand on the plants' map of the ground */
++export const propChartVertex = /* glsl */ `
++  ${bendChunk}
++  ${wavesChunk}
++  uniform vec4 uMapView;
++  void main() {
++    gl_Position = vec4((toGround((modelMatrix * vec4(position, 1.0)).xz) + uMapView.xy) / uMapView.z, 0.0, 1.0);
++  }
++`;
++
+ export const propFragment = /* glsl */ `
+   uniform mat3 uSite;       // its axes in the Earth frame
+   uniform float uFlash;     // how squarely a lighthouse's beam points at us
+@@ -95,6 +98,14 @@
+   // Faint light is only a few steps of what's kept of it: be now on this one, now on that
+   float keep(float glow) { return glow > 0.0 ? clamp(glow / 24.0 + (chance() - 0.5) / 255.0, 0.0, 1.0) : 0.0; }
+ 
++  // Iron that's lit as brightly as the Eiffel Tower glitters like it as well, for a while every now and then
++  float glitter(float px) {
++    if (uFlood.w < 4.0) return 0.0;
++    float size = max(0.6, px * 1.4);
++    vec3 lamp = floor(vAt / size);
++    return uNight * step(0.62, sin(uTime * 0.07)) * step(1.0 - min(0.03 * size * size, 0.12), hash(lamp + 17.0 * floor(uTime * 6.0 + 3.0 * hash(lamp))));
++  }
++
+ #ifdef OPEN
+   // Work one can see through. What's thinner than a pixel is there only now and then
+   void main() {
+@@ -104,14 +115,16 @@
+       vec2 q = vRun / size;
+       float bar = max(size * 0.035, 0.09), wide = max(bar, px * 0.5), thin = bar / wide;
+       vec3 d = abs(fract(vec3((q.x + q.y), (q.x - q.y), q.y) + 0.5) - 0.5) * size * vec3(0.707, 0.707, 1.0);
+-      share = mix(step(min(d.x, min(d.y, d.z)), wide) * thin, 0.30, smoothstep(0.12, 0.35, px / size));
++      // From afar as much of it is there as from near by, and a little more, for real bars aren't flat
++      float all = 1.0 - pow(max(1.0 - 3.7 * bar / size, 0.0), 2.0) * max(1.0 - 3.0 * bar / size, 0.0);
++      share = mix(step(min(d.x, min(d.y, d.z)), wide) * thin, all, smoothstep(0.12, 0.35, px / size));
+     } else {
+       float d = abs(fract(vRun.x / size + 0.5) - 0.5) * size, wide = max(0.09, px * 0.5);
+       share = mix(step(d, wide) * 0.09 / wide, 0.18 / size, smoothstep(0.25, 0.6, px / size));
+     }
+     if (share <= chance()) discard;
+-    float low = exp(-max(vAt.y, 0.0) / (uTall * 0.55));
+-    outAlbedo = vec4(sqrt(clamp(vColor * mix(vec3(1.0), uFlood.rgb, uNight), 0.0, 1.0)), keep(uNight * uFlood.w * (0.25 + 0.75 * low)));
++    float low = exp(-max(vAt.y, 0.0) / (uTall * 0.55)), spark = glitter(px);
++    outAlbedo = vec4(sqrt(clamp(mix(vColor * mix(vec3(1.0), uFlood.rgb, uNight), vec3(1.0), spark), 0.0, 1.0)), keep(uNight * uFlood.w * (0.25 + 0.75 * low) + 18.0 * spark));
+     outNormal = vec4(uSite * normalize(gl_FrontFacing ? vNormal : -vNormal), 2.0);
+     outDist = vec4(length(vLocal));
+   }
+@@ -286,7 +299,9 @@
+     // Floodlights stand at its foot, and light what faces them
+     if (flood > 0.0 && kind == 2.0 && glow == 0.0) {
+       glow = uNight * flood * (0.22 + 0.78 * exp(-max(vAt.y, 0.0) / (uTall * 0.55))) * (0.75 - 0.6 * n.y);
+-      color *= mix(vec3(1.0), uFlood.rgb, uNight);
++      float spark = made == 10 ? glitter(px) : 0.0;
++      color = mix(color * mix(vec3(1.0), uFlood.rgb, uNight), vec3(1.0), spark);
++      glow += 18.0 * spark;
+     }
+     outAlbedo = vec4(sqrt(clamp(color, 0.0, 1.0)), keep(glow));
+     outNormal = vec4(uSite * n, kind);

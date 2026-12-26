@@ -1,0 +1,19 @@
+--- src/lib/famous.js
++++ east/src/lib/famous.js
+@@ -2,6 +2,7 @@
+ import { EARTH_RADIUS as R, DEG, latLonToDirection } from './geo.js';
+ import { MONUMENTS } from './monuments.js';
+ import { BRIDGES } from './bridges.js';
++import { EUROPE } from './monuments-europe.js';
+ 
+ /**
+  * What everybody knows by its shape, and the map has only as boxes, if at all.
+@@ -18,7 +19,7 @@
+  *   build(b)   in metres about its foot, x east, y up, z south. It should go a few
+  *              metres into the ground, which isn't quite as level as one would think
+  */
+-export const FAMOUS = [...MONUMENTS, ...BRIDGES];
++export const FAMOUS = [...MONUMENTS, ...BRIDGES, ...EUROPE];
+ 
+ const spot = new THREE.Vector3();
+ /** Circles near a place, km across, in which the map's buildings aren't wanted (`clear`), or the ground is to be level (`level`) */

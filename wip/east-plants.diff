@@ -1,0 +1,38 @@
+--- src/lib/plants.js
++++ east/src/lib/plants.js
+@@ -153,7 +153,7 @@
+ }
+ 
+ /** Bushes, trees and grass, grown wherever the photograph shows them */
+-export function createPlants(gpu, shared, terrain, city, level = 2) {
++export function createPlants(gpu, shared, terrain, city, landmarks, level = 2) {
+   const group = new THREE.Group();
+ 
+   // ---- the map ----
+@@ -173,7 +173,7 @@
+   const from = new THREE.Vector2();   // the height each map counts from, m
+   // For having the maps' shaders ready before there's anything to map
+   const charts = new THREE.Group();
+-  charts.add(city.blankChart, blankTile(new THREE.ShaderMaterial({
++  charts.add(city.blankChart, landmarks.blankChart, blankTile(new THREE.ShaderMaterial({
+     glslVersion: THREE.GLSL3, vertexShader: mapVertex, fragmentShader: mapFragment, depthTest: false, side: THREE.DoubleSide,
+   })));
+ 
+@@ -235,7 +235,7 @@
+ 
+   function survey(frame) {
+     const { x, z } = frame.ground;
+-    const version = terrain.version + city.version * 1e6;
++    const version = terrain.version + (city.version + landmarks.version) * 1e6;
+     for (const [i, map] of maps.entries()) {
+       const step = (map.reach * 2) / mapSize * 32;
+       const want = [Math.round(x / step) * step, Math.round(z / step) * step];
+@@ -254,7 +254,7 @@
+             gpu.renderer.clear();
+             gpu.renderer.render(scene, flat);
+           });
+-          city.survey(mapUniform, frame.matrix, map.reach * 1.5, (scene) => gpu.renderer.render(scene, flat));
++          for (const built of [city, landmarks]) built.survey(mapUniform, frame.matrix, map.reach * 1.5, (scene) => gpu.renderer.render(scene, flat));
+           map.view.w = 1;
+           findGrowth(map, covers, frame.ground);
+         }

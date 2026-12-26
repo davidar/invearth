@@ -5,6 +5,9 @@
  * slope there'd be a step between the two.
  */
 
+/** A tile's mesh has so many squares across */
+export const SEGMENTS = 64;
+
 /** In a slope map's fourth channel the sea is 1, and rivers are up to this where they fall */
 export const FALLS = 0.4;
 

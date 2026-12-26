@@ -1,0 +1,35 @@
+--- src/lib/famous.js
++++ west/src/lib/famous.js
+@@ -2,6 +2,7 @@
+ import { EARTH_RADIUS as R, DEG, latLonToDirection } from './geo.js';
+ import { MONUMENTS } from './monuments.js';
+ import { BRIDGES } from './bridges.js';
++import { WORLD } from './monuments-world.js';
+ 
+ /**
+  * What everybody knows by its shape, and the map has only as boxes, if at all.
+@@ -14,11 +15,12 @@
+  *   clear      circles in which the map's own buildings aren't drawn: [m east, m north, radius]…
+  *   level      circles in which the ground is taken down to a certain height, for the elevation data have
+  *              great buildings in them as hills: [m east, m north, radius, m above the sea or else `ground`]…
++ *              A fifth number raises it instead, where they've missed a peak: how steeply it falls from there
+  *   flood      by night it's lit from below: red, green, blue and how strongly
+  *   build(b)   in metres about its foot, x east, y up, z south. It should go a few
+  *              metres into the ground, which isn't quite as level as one would think
+  */
+-export const FAMOUS = [...MONUMENTS, ...BRIDGES];
++export const FAMOUS = [...MONUMENTS, ...BRIDGES, ...WORLD];
+ 
+ const spot = new THREE.Vector3();
+ /** Circles near a place, km across, in which the map's buildings aren't wanted (`clear`), or the ground is to be level (`level`) */
+@@ -26,8 +28,8 @@
+   const out = [];
+   for (const mark of FAMOUS) {
+     if (!mark[what] || latLonToDirection(mark.lat, mark.lon, spot).angleTo(dir) * R > reach + 3) continue;
+-    for (const [east, north, radius, height = mark.ground] of mark[what]) {
+-      out.push({ lat: mark.lat + north / 111195, lon: mark.lon + east / (111195 * Math.cos(mark.lat * DEG)), radius, height });
++    for (const [east, north, radius, height = mark.ground, slope] of mark[what]) {
++      out.push({ lat: mark.lat + north / 111195, lon: mark.lon + east / (111195 * Math.cos(mark.lat * DEG)), radius, height, slope });
+     }
+   }
+   return out;

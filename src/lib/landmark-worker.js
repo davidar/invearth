@@ -1,14 +1,19 @@
 import { Builder } from './builder.js';
 import { FAMOUS } from './famous.js';
+import { cross } from './crossings.js';
 
-/** Builds landmarks, one after the other */
-self.onmessage = ({ data: index }) => {
+/** Builds landmarks, and the plain bridges on tiles of the map */
+self.onmessage = async ({ data: { key, index, tile } }) => {
   try {
-    const b = new Builder();
-    FAMOUS[index].build(b);
-    const made = b.arrays();
-    self.postMessage({ index, ...made }, Object.values(made).map((array) => array.buffer));
+    let made;
+    if (tile) made = await cross(...tile);
+    else {
+      const b = new Builder();
+      FAMOUS[index].build(b);
+      made = b.arrays();
+    }
+    self.postMessage({ key, ...(made ?? { empty: true }) }, Object.values(made ?? {}).filter((v) => ArrayBuffer.isView(v)).map((array) => array.buffer));
   } catch (error) {
-    self.postMessage({ index, error: error.message });
+    self.postMessage({ key, error: error.message });
   }
 };

@@ -19,6 +19,7 @@ const PAVED = [0.24, 0.22, 0.19];
 const BRICK = [0.17, 0.078, 0.05];
 const DARK = [0.03, 0.03, 0.035];
 const WHITE = [0.62, 0.61, 0.57];
+const NAVY = [0.004, 0.012, 0.11];
 
 // ---- lines ----
 
@@ -81,7 +82,9 @@ function between(line, s) {
   const [a, c] = [line[i - 1], line[i]];
   return Object.fromEntries(Object.keys(a).map((k) => [k, mix(a[k], c[k], (s - a.s) / (c.s - a.s))]));
 }
-const cut = (line, from, to) => [between(line, from), ...line.filter(({ s }) => s > from && s < to), between(line, to)];
+/** How far along a line one has come at z, where it runs straight to -z */
+const till = (line, z) => { const p = line.find((q) => q.z <= z); return p.s + p.z - z; };
+const cut = (line, from, to) => [between(line, from), ...line.filter(({ s }) => s > from + 0.01 && s < to - 0.01), between(line, to)];
 /** So far right of a station, and so far up */
 const on = ({ x, y, z, rx, rz }, right, up = 0) => [x + rx * right, y + up, z + rz * right];
 /** Build something at a station, where -z goes on along the way */
@@ -89,7 +92,10 @@ const stand = (b, at, right, up, work) => b.at(...on(at, right, up), atan2(-at.r
 
 // ---- steelwork ----
 
-/** Two strips that cross, w wide and h high: as good as a bar if it's thin, for a third of the triangles. One will do for what's seen from one side: 0 leaves out the other */
+/**
+ * Two strips that cross, w wide and h high: as good as a bar if it's thin, for a third of the triangles. One will do for what's
+ * seen from one side: 0 leaves out the other. A rope made this way is a fifth as thick as they are wide
+ */
 function strut(b, p, q, w, color, h = w, made = MADE.steel) {
   b.part++;
   const f = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
@@ -99,8 +105,10 @@ function strut(b, p, q, w, color, h = w, made = MADE.steel) {
   for (const [d, r] of [[s, w / 2], [u, h / 2]]) {
     if (!r) continue;
     const off = (o, k) => o.map((v, i) => v + d[i] * r * k);
-    const lace = made === MADE.lattice;
-    b.quad(off(p, -1), off(p, 1), off(q, 1), off(q, -1), color, made, lace ? r / 5 : undefined, lace ? [[0, 0], [0, 2 * r], [len, 2 * r], [len, 0]] : []);
+    const long = len / (2 * r);
+    const [vary, uv] = made === MADE.lattice ? [r / 5, [[0, 0], [0, 2 * r], [len, 2 * r], [len, 0]]]
+      : made === MADE.ropes ? [0.1, [[-0.5, 0], [0.5, 0], [0.5, long], [-0.5, long]]] : [];
+    b.quad(off(p, -1), off(p, 1), off(q, 1), off(q, -1), color, made, vary, uv);
   }
 }
 
@@ -218,19 +226,19 @@ function archway(b, at, [left, right, low, high], arch, foot, color, made = MADE
   });
 }
 
-/** Block upon block, by what they measure at each height: [y, x from, x to, z from, z to]… */
+/** Block upon block, by what they measure at each height: [y, x from, x to, z from, z to]… Their color may be a function of it */
 function stack(b, rings, color, made = MADE.stone, lid = true) {
   b.part++;
   const corner = ([y, x0, x1, z0, z1], k) => [[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]][k % 4];
   const out = [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]];
+  const hue = typeof color === 'function' ? color : () => color;
   rings.slice(1).forEach((top, i) => {
-    for (let k = 0; k < 4; k++) {
-      const ledge = top[0] === rings[i][0];
-      face(b, [corner(rings[i], k), corner(rings[i], k + 1), corner(top, k + 1), corner(top, k)], ledge ? [0, 1, 0] : out[k], color, made);
-    }
+    const under = rings[i];
+    const ledge = top[0] === under[0] && [0, top[2] - top[1] < under[2] - under[1] ? 1 : -1, 0];
+    for (let k = 0; k < 4; k++) face(b, [corner(under, k), corner(under, k + 1), corner(top, k + 1), corner(top, k)], ledge || out[k], hue((under[0] + top[0]) / 2), made);
   });
   const last = rings[rings.length - 1];
-  if (lid) face(b, count(4, (k) => corner(last, k)), [0, 1, 0], color, made);
+  if (lid) face(b, count(4, (k) => corner(last, k)), [0, 1, 0], hue(last[0]), made);
 }
 
 // ---- cables ----
@@ -240,25 +248,33 @@ function stack(b, rings, color, made = MADE.stone, lid = true) {
  *   towers   [z, how high the cable is there] of both, the northern one first
  *   low      how high it is halfway
  *   ends     [z, y] where it comes down on the far side of each
- *   at       how far to the side
- *   hang     metres from one hanger to the next, which go down to height(z). `twin` ropes are so far apart
+ *   at       how far to the side. [x, x] if it's further in or out at the towers than below
+ *   hang     metres from one hanger to the next, which go down to height(z), so `thick`. `twin` ropes are so far apart
+ *   step     and from one bend of the cable to the next
  *   idle     nothing hangs from the outer parts, which then are all but straight
+ *   lamps    metres from one of the lamps on it to the next, and their color
  */
-function cables(b, { towers: [n, s], low, ends: [north, south], at, radius, hang, height, twin = 0, color, rope = color, idle = false, made = MADE.steel }) {
+function cables(b, { towers: [n, s], low, ends: [north, south], at, radius, hang, step = hang, height, twin = 0, color, rope = color, thick = 0.18, idle = false, made = MADE.steel, lamps }) {
   const sag = (n[1] + s[1]) / 2 - low;
   const spans = [[n, s, sag], ...[[north, n], [s, south]].map(([p, q]) => [p, q, idle ? 0.5 : sag * ((q[0] - p[0]) / (s[0] - n[0])) ** 2])];
+  const fine = 0.18 / thick; // the shader knows only one thickness
   for (const x of at) {
+    const [foot, top] = [x].flat().length > 1 ? x : [x, x];
     spans.forEach(([p, q, deep], i) => {
-      const parts = round((q[0] - p[0]) / hang);
-      const line = count(parts + 1, (k) => [x, mix(p[1], q[1], k / parts) - (4 * deep * k * (parts - k)) / parts ** 2, mix(p[0], q[0], k / parts)]);
+      const point = (t) => { const y = mix(p[1], q[1], t) - 4 * deep * t * (1 - t); return [mix(foot, top, max(0, (y - low) / sag)), y, mix(p[0], q[0], t)]; };
+      const long = q[0] - p[0];
+      const parts = round(long / step);
+      const line = count(parts + 1, (k) => point(k / parts));
       b.tube(line.filter((_, k) => k % 2 === 0 || k === parts), radius, color, made, 7);
+      if (lamps) for (const n of [round(long / lamps[0])]) for (let k = 1; k < n; k++) { const [u, v, w] = point(k / n); b.bulb([u, v + radius + 0.4, w], [0.7, 0.8, 0.7], lamps[1], 1); }
       if (i && idle) return;
+      const [size, gap] = [long / parts, long / parts / round(step / hang)];
       for (const side of twin ? [-0.5, 0.5] : [0]) {
-        const size = (q[0] - p[0]) / parts;
         for (let k = 0; k < parts; k++) {
           const [a, c, u] = [line[k], line[k + 1], k * size + side * twin * 0.5];
-          const [y0, y1, r] = [height(a[2]), height(c[2]), x + side * twin];
-          b.quad([r, y0, a[2]], [r, y1, c[2]], [r, c[1], c[2]], [r, a[1], a[2]], rope, MADE.ropes, size / 10, [[u, 0], [u + size, 0], [u + size, c[1] - y1], [u, a[1] - y0]]);
+          const [y0, y1, r] = [height(a[2]), height(c[2]), side * twin];
+          b.quad([foot + r, y0, a[2]], [foot + r, y1, c[2]], [c[0] + r, c[1], c[2]], [a[0] + r, a[1], a[2]], rope, MADE.ropes, (gap * fine) / 10,
+            [[u, 0], [u + size, 0], [u + size, c[1] - y1], [u, a[1] - y0]].map((v) => v.map((m) => m * fine)));
         }
       }
     });
@@ -288,6 +304,18 @@ function lamp(b, p, right, up, reach, color, high = 7.6) {
     b.bulb([reach, high, 0], [1.1, 0.5, 0.7], AMBER, 4);
   });
 }
+
+/** A flag that flies to the right, by where it's tied on. Its fields: [from, to, from, to, color], in parts of it along and up */
+function flag(b, [x, y, z], long, high, fields) {
+  fields.forEach(([u0, u1, v0, v1, color], k) => {
+    for (const s of k ? [-0.04, 0.04] : [0]) {
+      const at = (u, v) => [x + u * long, y + v * high - 0.1 * u * long, z + 0.5 * sin(u * 7 + v) * u + s * k];
+      b.skin(count(2, (j) => count(9, (i) => at(mix(u0, u1, i / 8), j ? v1 : v0))), color);
+    }
+  });
+}
+
+const STRIPES = [[0, 1, 0, 1, [0.6, 0.58, 0.55]], ...count(4, (i) => [0, 1, i / 3.5, (i + 0.5) / 3.5, [0.4, 0.02, 0.03]]), [0, 0.42, 0.46, 1, [0.012, 0.016, 0.09]]];
 
 // ---- entries ----
 
@@ -541,16 +569,6 @@ function sydneyArch(b, road) {
   }
 }
 
-/** A flag that flies to the right, by where it's tied on. Its fields: [from, to, from, to, color], in parts of it along and up */
-function flag(b, [x, y, z], long, high, fields) {
-  fields.forEach(([u0, u1, v0, v1, color], k) => {
-    for (const s of k ? [-0.04, 0.04] : [0]) {
-      const at = (u, v) => [x + u * long, y + v * high - 0.1 * u * long, z + 0.5 * sin(u * 7 + v) * u + s * k];
-      b.skin(count(2, (j) => count(9, (i) => at(mix(u0, u1, i / 8), j ? v1 : v0))), color);
-    }
-  });
-}
-const NAVY = [0.004, 0.012, 0.11];
 const FLAGS = [
   [[0, 1, 0, 0.5, [0.45, 0.01, 0.01]], [0, 1, 0.5, 1, [0.01, 0.01, 0.01]], [0.36, 0.64, 0.27, 0.73, [0.7, 0.4, 0.01]]],
   [[0, 1, 0, 1, NAVY], [0, 0.5, 0.5, 1, [0.4, 0.08, 0.1]]],
@@ -559,7 +577,7 @@ const FLAGS = [
 function sydney(b) {
   const height = through([[-672, 41.3], [-594, 43], [-480, 46.8], [-400, 49], [-300, 51.7], [0, 57], [300, 51.7], [350, 50.4], [560, 44.9], [700, 41.4], [770, 40.4], [858, 41.6]]);
   const line = stations([[0, 858], ...[346, 329, 312].map((z) => [0, z]), ...course([0, -296], 0, [[333, -46], [66, 0]])], height);
-  const at = (z) => line.find((p) => p.z <= z).s + (line.find((p) => p.z <= z).z - z); // how far along that is, where it's straight
+  const at = (z) => till(line, z);
   // Past the pylons all moves together: main span, approaches
   const beside = (a, c) => stations(line.map((p) => on(p, mix(a, c, min(1, max(0, (abs(p.z) - 296) / 50))))).map(([x, , z]) => [x, z]), height);
   const paved = (way) => way.map((p) => on(p, 0, 0.05));
@@ -622,6 +640,153 @@ function sydney(b) {
   }
 }
 
+// ---- the Brooklyn Bridge ----
+
+const TAN = [0.30, 0.215, 0.15];
+const BUFF = [0.40, 0.335, 0.26];
+const SMOOTH = [0.50, 0.43, 0.34];
+const BOARDS = [0.13, 0.095, 0.07];
+const SILVER = [0.42, 0.41, 0.38];
+const COLD = [0.85, 0.92, 1];
+
+/** Its towers are stepped: how much further than under the cornice they reach at each height, to the front and to the sides */
+const STEPS = [
+  [-6, 2.65, 1.1], [3.7, 2.65, 1.1], [6, 2.25, 0.8], [18.1, 2.25, 0.8], [20.1, 1.8, 0.5], [32.1, 1.75, 0.5], [35.6, 2.25, 1], [36.1, 2.75, 1.5], [37, 2.75, 1.5], [37, 2.45, 1.2],
+  [38.7, 2.45, 1.2], [38.7, 0.85, 0.4], [43.5, 0.85, 0.4], [45.8, 0.5, 0.3], [63, 0.35, 0.3], [64.8, 0, 0], [78.7, 0, 0], [78.7, 0.25, 0.3], [80, 0.25, 0.3], [80, 0.05, 0.1],
+  [82.6, 0.85, 0.7], [82.6, 1.35, 1], [83.7, 1.35, 1], [83.7, 1.95, 1.25], [84.9, 1.95, 1.25],
+];
+
+function brooklynTower(b) {
+  const stone = (y) => ((y > 34 && y < 38.7) || y > 78.7 ? SMOOTH : BUFF);
+  const steps = (work, some = STEPS) => stack(b, some.map(([y, front, side]) => [y, ...work(front, side)]), stone);
+  // Three piers, the outer ones shaped like a cross
+  steps((f, s) => [-1.75 - s, 1.75 + s, -6.35 - f, 6.35 + f], STEPS.filter(([y, f]) => y < 33 || f < 1 || y > 40));
+  for (const side of [-1, 1]) {
+    const from = (x0, x1) => (side > 0 ? [x0, x1] : [-x1, -x0]);
+    steps((f, s) => [...from(13.9 - s, 17.8 + s), -6.35 - f, 6.35 + f]);
+    steps((f, s) => [...from(17, 19.5 + 0.7 * f), -2.3 - s, 2.3 + s]);
+  }
+  // Between them a wall, with two pointed gateways over the road
+  const wall = (rings) => stack(b, rings.map(([y, d]) => [y, -17, 17, -d, d]), stone);
+  wall([[-6, 5.1], [3.7, 5.1], [6, 4.8], [18.1, 4.8], [20.1, 4.5], [36, 4.5]]);
+  wall([[78.7, 3.4], [78.7, 3.65], [80, 3.65], [80, 3.45], [82.6, 3.45], [82.6, 3.9], [83.7, 3.9], [83.7, 4.2], [84.8, 4.2]]);
+  const [arch, ring] = [vault(10.29, 61.7, 2.725), vault(13.3, 61.7, 2.335)];
+  for (const side of [-1, 1]) {
+    const at = (u, v, back, proud = 0) => [side * (7.42 + u), v, (back ? -1 : 1) * (3.7 - 0.007 * (v - 36) + proud)];
+    archway(b, at, [-7.42, 10, 36, 78.7], arch, 36, BUFF);
+    for (const back of [0, 1]) {
+      arch.slice(1).forEach((q, i) => face(b, [at(...arch[i], back, 0.08), at(...q, back, 0.08), at(...ring[i + 1], back, 0.08), at(...ring[i], back, 0.08)], [0, 0, back ? -1 : 1], SMOOTH, MADE.stone));
+      b.box(side * 7.42, 73.4, (back ? -1 : 1) * 3.5, 1.9, 2.9, 0.9, SMOOTH, MADE.stone);
+    }
+    b.box(side * 12.8, 61.3, 0, 1, 0.7, 7.5, SMOOTH, MADE.stone);
+  }
+  b.box(0, 61.3, 0, 5.1, 0.7, 7.5, SMOOTH, MADE.stone);
+  strut(b, [0, 84.9, 0], [0, 96, 0], 0.2, WHITE);
+  flag(b, [0, 92.2, 0], 6.1, 3.5, STRIPES);
+}
+
+/** Masonry that carries a road, `half` as wide as that and closed at the sides but for dark arches, where there's room for them above the ground */
+function arcade(b, line, half, ground, color) {
+  block(b, line, -half, half, -30, -1, color, MADE.stone);
+  const arch = vault(3.5, -6.3, 1, 3);
+  along(line, (p) => {
+    const foot = ground(p.z) - p.y;
+    if (foot > -8) return;
+    for (const s of [-1, 1]) {
+      stand(b, p, s * (half + 0.07), 0, () => {
+        const dark = ([u0, v0], [u1, v1]) => face(b, [[0, v0, u0], [0, v0, -u0], [0, v1, -u1], [0, v1, u1]], [s, 0, 0], DARK, MADE.paint);
+        [[-1.75, foot - 1], ...arch.slice(0, 4)].forEach((q, i, all) => i && dark(all[i - 1], q));
+      });
+    }
+  }, 5, 2.5);
+}
+
+function brooklyn(b) {
+  const [TOWER, SHORE] = [243.15, 526.6];
+  const height = through([
+    [-1045, 10.05], [-990, 12], [-885, 15.6], [-566, 26.3], [-SHORE, 27.5], [-418, 31.5], [-326, 35.1], [-TOWER, 37.4], [-150, 40.7], [0, 42.7],
+    [150, 40.7], [TOWER, 37.4], [326, 35.1], [418, 31.5], [SHORE, 27.5], [566, 26.5], [700, 24], [800, 22.2], [840, 21.4], [870, 21],
+  ]);
+  const ground = through([[-1045, 9.9], [-900, 7], [-775, 3.5], [-675, 3.5], [-625, 5], [-566, 4.2], [566, 8.5], [625, 10.4], [700, 12.9], [750, 15], [785, 18], [870, 21]]);
+  const line = stations([...course([0, 735], 180, [[60, -5.7], [75, 0]]).reverse(), [0, SHORE], [0, -SHORE], [0, -600], [0.4, -1045]], height);
+  const at = (z) => till(line, z);
+  const [approach, main, exit] = [cut(line, 0, at(SHORE)), cut(line, at(SHORE), at(-SHORE)), cut(line, at(-SHORE), line[line.length - 1].s)];
+
+  // Two roads, between and beside trusses that are finer than any before them
+  for (const s of [-1, 1]) {
+    const way = line.map((p) => on(p, s * 7.55, 0.05));
+    b.road(s > 0 ? way : way.reverse(), 9, { lanes: 3, lane: 3, oneway: true });
+    block(b, main, s > 0 ? 2.5 : -12.95, s > 0 ? 12.95 : -2.5, -0.35, 0, TAN);
+    for (const x of [s * 2.75, s * 12.25]) {
+      for (const [y, h] of [[-1.4, 0.5], [1.7, 0.3], [4.05, 0.4]]) beam(b, main, x, y, 0.5, h, TAN);
+      sweep(b, main, [[x, 1.7], [x, 4]], TAN, MADE.lattice, { vary: 0.2286 });
+      sweep(b, main, [[x, -1.4], [x, 1.7]], TAN, MADE.lattice, { vary: 0.155 });
+      sweep(b, main, [[x + 0.12, -1.4], [x + 0.12, 4]], TAN, MADE.ropes, { vary: 0.2286 });
+    }
+    for (const p of [approach, exit]) {
+      block(b, p, s * 13.7 - 0.45, s * 13.7 + 0.45, -1, 1.1, SMOOTH, MADE.stone);
+      along(p, (q) => lamp(b, q, s * 13.6, 1, -s * 3.4, TAN));
+    }
+    along(main, (p) => lamp(b, p, s * 12.25, 1.7, -s * 2.4, TAN, 3.6));
+  }
+  for (const p of stations([[0, SHORE], [0, -SHORE]], height, 4.572)) {
+    strut(b, on(p, -12.9, -0.9), on(p, 12.9, -0.9), 0, TAN, 1.1);
+    for (const s of [-1, 1]) strut(b, on(p, s * 2.75, 4), on(p, s * 12.25, 4), 0.3, TAN, 0.35);
+  }
+
+  // One walks above them, and round the middle of each tower
+  const rise = through([[-1000, 0.4], [-600, 1.2], [-535, 1.5], [-485, 3.3], [-280, 3.3], [-259, 4.6], [-228, 4.6], [-207, 3.3], [207, 3.3], [228, 4.6], [259, 4.6], [280, 3.3], [485, 3.3], [535, 1.5], [600, 1.2], [840, 0.4]]);
+  const bends = [600, 566, 535, 510, 485, 280, 270, 259, 228, 217, 207];
+  const walk = stations([...line.filter(({ z }) => z > 700).map(({ x, z }) => [x, z]), ...bends.map((z) => [0, z]), ...bends.map((z) => [0, -z]).reverse(), [0.4, -1000]], (z) => height(z) + rise(z));
+  block(b, walk, -2, 2, -0.3, 0, BOARDS, MADE.timber);
+  for (const s of [-1, 1]) {
+    sweep(b, walk, [[s * 2, 0], [s * 2, 1.15]], TAN, MADE.lattice, { vary: 0.03 });
+    sweep(b, walk, [[s * 2 - 0.07, 1.15], [s * 2 + 0.07, 1.15]], TAN, MADE.paint);
+  }
+  along(cut(walk, till(walk, SHORE), till(walk, -SHORE)), (p) => {
+    const s = round(p.s / 46) % 2 ? 1 : -1;
+    stand(b, p, s * 2.6, 0, () => {
+      strut(b, [0, -1, 0], [0, 4.6, 0], 0.2, TAN);
+      b.bulb([0, 5, 0], [0.5, 0.6, 0.5], AMBER, 2);
+      b.prism([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]], 5.3, 5.7, TAN, MADE.metal, { taper: 0.4 });
+    });
+  });
+
+  cables(b, {
+    towers: [[-TOWER, 84], [TOWER, 84]], low: 43.3, ends: [[-SHORE, 27.2], [SHORE, 27.2]], at: [[-13.4, -15.7], [-2.3, -0.85], [2.3, 0.85], [13.4, 15.7]],
+    radius: 0.21, hang: 2.286, step: 9.144, thick: 0.05, height, color: SILVER, lamps: [16, COLD],
+  });
+  for (const tower of [-TOWER, TOWER]) {
+    b.at(0, 0, tower, 0, () => brooklynTower(b));
+    const deck = height(tower) + 4.6;
+    b.prism([[-6, -15], [6, -15], [6, 15], [-6, 15], [-6, -15], [-2, -8.2], [-2, 8.2], [2, 8.2], [2, -8.2], [-2, -8.2]].map(([x, z]) => [x, z + tower]), deck - 0.3, deck, BOARDS, MADE.timber);
+    for (const s of [-1, 1]) sweep(b, stations([[2, 15], [6, 15], [6, -15], [2, -15]].map(([x, z]) => [s * x, tower + z]), () => deck), [[0, 0], [0, 1.15]], TAN, MADE.lattice, { vary: 0.03 });
+    // And stays fan out from its top, which nobody would need, if Roebling had trusted anyone's wire
+    for (const s of [-1, 1]) {
+      for (const [foot, top] of [[-13.4, -15.6], [-2.3, -0.9], [2.3, 0.9], [13.4, 15.6]]) {
+        for (let k = 1; k <= 25; k++) { const z = tower + s * (6.6 + 4.572 * k); strut(b, [top, 80.7, tower + s * 7], [foot, height(z), z], 0.28, SILVER, 0.28, MADE.ropes); }
+      }
+    }
+  }
+
+  // The anchorages, and arcades down to the ground, but for where streets go through
+  for (const [end, whole, streets] of [[1, approach, [[632, 600], [767, 750]]], [-1, exit, [[-602, -632], [-846, -860], [-928, -956]]]]) {
+    block(b, whole, -14, 14, -1, 0, BUFF, MADE.stone);
+    const when = (z) => till(whole, z) - whole[0].s;
+    const part = whole.map((p) => ({ ...p, s: p.s - whole[0].s }));
+    const cuts = [end > 0 ? 0 : when(-566), ...streets.flat().map(when), end > 0 ? when(566) : part[part.length - 1].s];
+    for (let i = 0; i < cuts.length; i += 2) arcade(b, cut(part, cuts[i], cuts[i + 1]), 14, ground, BUFF);
+    const top = height(end * 545);
+    b.box(0, -2, end * 546.3, 28.8, top + 1, 39.4, BUFF, MADE.stone);
+    for (const s of [-1, 1]) {
+      for (const [z, y] of [[529, height(529)], [551.5, height(551.5)], [564, height(564)]]) {
+        b.box(s * 14.9, -2, end * z, 3.4, y + 3.6, 3.6, BUFF, MADE.stone);
+        b.box(s * 14.9, y + 1.6, end * z, 4, 0.7, 4.2, SMOOTH, MADE.stone);
+      }
+    }
+  }
+}
+
 export const BRIDGES = [
   bridge({
     name: 'the Golden Gate Bridge', lat: 37.819747, lon: -122.478328, turn: -5.3, reach: 24, flood: [1, 0.95, 0.7, 0.3],
@@ -630,5 +795,9 @@ export const BRIDGES = [
   bridge({
     name: 'the Sydney Harbour Bridge', lat: -33.852287, lon: 151.210675, turn: 27.4, reach: 22, flood: [1, 0.84, 0.58, 0.32],
     clear: [[0, -283, 42], [0, 283, 42]], deck: [[-31, -262], [-31, 212]], wide: 108, build: sydney,
+  }),
+  bridge({
+    name: 'the Brooklyn Bridge', lat: 40.705686, lon: -73.996345, turn: -43.65, reach: 26, flood: [1, 0.86, 0.66, 0.42],
+    clear: [[0, -243, 24], [0, 243, 24]], deck: [[0, -318], [0, 229]], wide: 30, build: brooklyn,
   }),
 ];

@@ -1,0 +1,49 @@
+--- src/lib/city.js
++++ east/src/lib/city.js
+@@ -29,6 +29,14 @@
+ const IRON = [[48.8584, 2.2945, [97, 79, 62]], [35.6586, 139.7454, [214, 78, 36]], [35.7101, 139.8107, [176, 190, 204]], [53.8159, -3.0554, [126, 58, 48]]];
+ const { smoothstep, clamp } = THREE.MathUtils;
+ 
++/** For blanking out footprints on a map of the ground */
++export const chartOf = (vertexShader, uniforms) => new THREE.ShaderMaterial({
++  glslVersion: THREE.GLSL3, uniforms, vertexShader, fragmentShader: cityChartFragment, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
++  // Only the mark that there's ground goes; the rest is still wanted next door
++  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor,
++  blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor, transparent: true,
++});
++
+ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
+   const group = new THREE.Group();
+   group.name = 'city';
+@@ -116,13 +124,6 @@
+       shadow: make(cityShadowVertex, 'void main() {}', { colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 }),
+     };
+   }
+-  /** For blanking out footprints on a map of the ground */
+-  const chartOf = (uniforms) => new THREE.ShaderMaterial({
+-    glslVersion: THREE.GLSL3, uniforms, vertexShader: cityChartVertex, fragmentShader: cityChartFragment, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+-    // Only the mark that there's ground goes; the rest is still wanted next door
+-    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor,
+-    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor, transparent: true,
+-  });
+   // Nothing to see, only here to have the shaders ready before they're needed
+   const nothing = shape({ at: new Int16Array(6), tall: new Uint16Array(12), wall: new Uint16Array(6), look: new Uint8Array(12), index: new Uint32Array(3) });
+   for (const open of [false, true]) {
+@@ -230,7 +231,7 @@
+   }
+   return {
+     group,
+-    blankChart: new THREE.Mesh(nothing, chartOf({})),
++    blankChart: new THREE.Mesh(nothing, chartOf(cityChartVertex, {})),
+     set level(value) { level = value; },
+     get isSettled() { return !jobs.size && !queue.length && !waiting; },
+     /** Is all there that we'd see? */
+@@ -295,7 +296,7 @@
+       for (const tile of tiles.values()) {
+         const { mesh } = tile;
+         if (!mesh || spot.copy(tile.center).applyMatrix4(matrix).setY(0).length() > reach + tile.size * 0.75) continue;
+-        mesh.userData.chart ??= chartOf({ ...tile.uniforms, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uMapView: mapView, uNudge: nudge });
++        mesh.userData.chart ??= chartOf(cityChartVertex, { ...tile.uniforms, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uMapView: mapView, uNudge: nudge });
+         mesh.matrixWorld.copy(matrix).multiply(offset.makeTranslation(tile.center));
+         const copy = new THREE.Mesh(mesh.geometry, mesh.userData.chart);
+         copy.matrixAutoUpdate = copy.matrixWorldAutoUpdate = copy.frustumCulled = false;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { EARTH_RADIUS as R, DEG, latLonToDirection, directionToLatLon, bend } from './geo.js';
 import { bendChunk, liftChunk } from '../shaders/world.js';
 import { terrainVertex, terrainFragment, meltChunk, ROCKY } from '../shaders/terrain.js';
-import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
+import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl, coastFor, waterFor } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
 import { photoTexture, release, sentOff } from './gpu.js';
 import { cell, sample } from './grid.js';
@@ -12,11 +12,9 @@ const MIN_ZOOM = 3;
 const IMAGE_ZOOM = 18;       // the sharpest photographs there are
 const MAX_ZOOM = 20;         // finer ground beside the two lighthouses
 const ELEVATION_ZOOM = 15;   // deeper tiles reuse the heights of this one
-const COAST_ZOOM = [11, 12]; // where the sea's depth is worked out
 const STREET_ZOOM = [8, 16]; // where street lights are drawn one by one
 const LAMP_ZOOM = 13;        // from here on every lamp is drawn by itself
 const DUSK = 0.05;           // they're lit once the sun is this low
-const WATER_ZOOM = [8, 16];  // where rivers and lakes are taken from the map
 // Greenland and Antarctica have their heights only from zoom 6 on, and are flat in the tiles above.
 // One tile is missing even there. We put these together from the four below, up to zoom 4: from
 // further off nobody can tell
@@ -318,8 +316,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         elevation: deep ? null : new URL(heightUrl(tile.z, tile.x, tile.y), location.href).href,
         finer: isHoled(tile) ? coverOf(tile) : null,
         patch: deep ? cutPatch(tile) : null,
-        coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
-        water: rivers && tile.z >= WATER_ZOOM[0] ? waterOf(tile) : null,
+        coast: deep ? null : coastFor(tile, rivers),
+        water: rivers ? waterFor(tile) : null,
         flat: circles('level', tile.dir, tile.size),
       });
     }
@@ -345,36 +343,6 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       arrived.push({ tile, result });
     }
     pump();
-  }
-
-  /** The map tile that knows this one's water, and our place in it */
-  function waterOf({ z, x, y, dir }) {
-    const n = 2 ** Math.max(0, z - WATER_ZOOM[1]);
-    const [wx, wy] = [Math.floor(x / n), Math.floor(y / n)];
-    return { url: new URL(vectorUrl(Math.min(z, WATER_ZOOM[1]), wx, wy), location.href).href, u: x / n - wx, v: y / n - wy, size: 1 / n, z: Math.min(z, WATER_ZOOM[1]), lat: Math.asin(dir.y) };
-  }
-
-  /** The shallower tile a coast is measured on, its neighbours, and our place in it */
-  function coastOf({ z, x, y }) {
-    const cz = Math.min(z, COAST_ZOOM[1]);
-    const count = 2 ** cz;
-    const size = 1 / 2 ** (z - cz);
-    const cx = Math.floor(x * size);
-    const cy = Math.floor(y * size);
-    const urls = [];
-    for (let j = -1; j <= 1; j++) {
-      for (let i = -1; i <= 1; i++) {
-        const ny = cy + j;
-        urls.push(ny < 0 || ny >= count ? null
-          : new URL(heightUrl(cz, (cx + i + count) % count, ny), location.href).href);
-      }
-    }
-    const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (cy + 0.5)) / count)));
-    const water = rivers ? { url: new URL(vectorUrl(cz, cx, cy), location.href).href, z: cz, lat } : null;
-    return {
-      key: `${cz}/${cx}/${cy}${water ? ' and rivers' : ''}`, urls, water, spacing: (40030000 / count / 256) * Math.cos(lat),
-      u: x * size - cx, v: y * size - cy, size,
-    };
   }
 
   /** The piece of a shallower tile's heights that lies under this one */

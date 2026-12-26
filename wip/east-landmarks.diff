@@ -1,0 +1,87 @@
+--- src/lib/landmarks.js
++++ east/src/lib/landmarks.js
+@@ -3,7 +3,8 @@
+ import { exaggeration, lift } from './terrain.js';
+ import { sentOff } from './gpu.js';
+ import { FAMOUS } from './famous.js';
+-import { propVertex, propFragment, propShadowVertex } from '../shaders/props.js';
++import { chartOf } from './city.js';
++import { propVertex, propFragment, propShadowVertex, propChartVertex } from '../shaders/props.js';
+ 
+ /** Draws what's famous: each is built once we come near, and stands wherever the ground is drawn */
+ const SINKS = 0.85;   // from this part of its reach on it's lower and lower, as houses are
+@@ -16,6 +17,7 @@
+   let worker = null;
+   let lacking = 0;
+   let count = 0;
++  let version = 0;
+   const marks = FAMOUS.map(({ lat, lon, ground = 0, turn = 0, reach = 14, flood = [0, 0, 0, 0] }) => {
+     const dir = latLonToDirection(lat, lon);
+     const axes = frameAt(dir).multiply(new THREE.Matrix4().makeRotationY(-turn * DEG));
+@@ -35,11 +37,14 @@
+   scrap.userData = dress(uniformsOf({ axes: new THREE.Matrix4(), flood: [0, 0, 0, 0] }), true);
+   scrap.visible = false;
+   group.add(scrap);
++  const chart = new THREE.Scene();
++  chart.matrixWorldAutoUpdate = false;
++  const charted = chartOf(propChartVertex, { uK: shared.uK, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uMapView: { value: new THREE.Vector4() } });
+ 
+   function uniformsOf({ axes, flood }) {
+     return {
+       uK: shared.uK, uSite: { value: new THREE.Matrix3().setFromMatrix4(axes) }, uFlash: { value: 0 }, uNight: { value: 0 },
+-      uFlood: { value: new THREE.Vector4(...flood) }, uTall: { value: 1 }, uTime: shared.uTime, uFrameIndex: shared.uFrameIndex, uPixel: shared.uPixel, uEye: { value: new THREE.Vector3() },
++      uFlood: { value: new THREE.Vector4(...flood) }, uTall: { value: 1 }, uTime: shared.uTime, uFrameIndex: shared.uFrameIndex, uEye: { value: new THREE.Vector3() },
+     };
+   }
+ 
+@@ -66,6 +71,7 @@
+       mark.meshes.push(mesh);
+       group.add(mesh);
+     }
++    version++;
+   }
+   function strip(mark) {
+     for (const mesh of mark.meshes) {
+@@ -94,8 +100,28 @@
+   const m = new THREE.Matrix4();
+   const place = new THREE.Matrix4();
+   const at = new THREE.Vector3();
++  const stand = ({ dir, axes }, matrix, height, rise) => place.copy(matrix).multiply(m.makeTranslation(at.copy(dir).multiplyScalar(R + height)))
++    .multiply(axes).multiply(m.makeScale(0.001, 0.001 * rise, 0.001));
+   return {
+     group,
++    blankChart: new THREE.Mesh(scrap.geometry, charted),
++    /** Changes whenever there's another */
++    get version() { return version; },
++
++    /** Nothing should grow where they stand: blank that out on a map of the ground around the camera */
++    survey(mapView, matrix, reach, render) {
++      charted.uniforms.uMapView.value.copy(mapView.value);
++      for (const mark of marks) {
++        if (!mark.meshes.length || at.copy(mark.dir).multiplyScalar(R).applyMatrix4(matrix).setY(0).length() > reach + mark.sphere.radius / 1000) continue;
++        const copy = new THREE.Mesh(mark.meshes[0].geometry, charted);
++        copy.matrixAutoUpdate = copy.matrixWorldAutoUpdate = copy.frustumCulled = false;
++        copy.matrixWorld.copy(stand(mark, matrix, 0, 1));
++        chart.add(copy);
++      }
++      if (chart.children.length) render(chart);
++      chart.clear();
++    },
++
+     /** Is all there that's close enough? */
+     get isReady() { return !lacking; },
+     get isSettled() { return !lacking; },
+@@ -117,11 +143,10 @@
+       const drawn = exaggeration(altitude);
+       for (const mark of marks) {
+         if (!mark.meshes.length) continue;
+-        const { dir, axes, sphere, uniforms, meshes, reach } = mark;
++        const { dir, sphere, uniforms, meshes, reach } = mark;
+         const rise = 1 - smoothstep(Math.hypot(dir.angleTo(view.dir) * R, altitude), reach * SINKS, reach);
+         uniforms.uNight.value = 1 - smoothstep(dir.dot(view.sun), -0.12, 0.02);
+-        place.copy(matrix).multiply(m.makeTranslation(at.copy(dir).multiplyScalar(R + lift(mark.ground / 1000, drawn))))
+-          .multiply(axes).multiply(m.makeScale(0.001, 0.001 * Math.max(rise, 0.001), 0.001));
++        stand(mark, matrix, lift(mark.ground / 1000, drawn), Math.max(rise, 0.001));
+         uniforms.uEye.value.set(0, altitude, 0).applyMatrix4(m.copy(place).invert());
+         for (const mesh of meshes) {
+           const data = mesh.userData;
