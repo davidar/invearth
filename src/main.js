@@ -8,6 +8,7 @@ import { createStopwatch } from './lib/gpu.js';
 import { createPlants } from './lib/plants.js';
 import { createBirds } from './lib/birds.js';
 import { createCity } from './lib/city.js';
+import { createLandmarks } from './lib/landmarks.js';
 import { createControls } from './lib/controls.js';
 import { sampleFilm, DURATION, END, CAPTIONS } from './lib/film.js';
 import { PLACES } from './lib/places.js';
@@ -76,7 +77,8 @@ async function init() {
   const birds = createBirds(pipeline.shared);
   const city = createCity(pipeline.shared, terrain, level, level ? 8 : 4);
   const plants = createPlants(pipeline.gpu, pipeline.shared, terrain, city, level);
-  pipeline.use(terrain, [plants, birds, city]);
+  const landmarks = createLandmarks(pipeline.shared);
+  pipeline.use(terrain, [plants, birds, city, landmarks]);
   const recorder = createRecorder(canvas, [$('caption'), ...$('end').children], () => body.classList.remove('recording'));
   const ground = (dir) => terrain.getHeight(dir, view.altitude);
   const scout = new View(); // looks ahead, to load what we'll see
@@ -453,7 +455,7 @@ async function init() {
         fade = 0;
         jump.since ??= performance.now(); // not before the first frame is done: it may have shaders to compile
         const waited = performance.now() - jump.since;
-        if ((waited > 400 && isReady(waited) && ((city.isReady && terrain.isLit) || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; wake(); }
+        if ((waited > 400 && isReady(waited) && ((city.isReady && landmarks.isReady && terrain.isLit) || waited > 4000)) || waited > 8000) { jump.then?.(); jump = { t: 0 }; wake(); }
       } else {
         fade *= smoothstep(jump.t, 0, 1.2);
         if (jump.t > 0.6) name('');
@@ -464,6 +466,7 @@ async function init() {
     body.classList.toggle('dark', Boolean(jump?.go ?? jump?.dark));
 
     let height = ground(view.dir);
+    let isThere = false; // as high as we want to be
     if (hover) {
       // Not in one step, if anybody is looking
       const from = view.altitude;
@@ -472,7 +475,7 @@ async function init() {
       if (fade && !offline) view.altitude = lerp(from, goal, 1 - Math.exp(-dt * 2));
       height = ground(view.dir);
       controls.level();
-      if (!jump && terrain.isSettled && Math.abs(view.altitude - goal) < 0.002 * goal) hover = null;
+      isThere = Math.abs(view.altitude - goal) < 0.002 * goal;
     }
     // Never let the film's path clip a hill that has just streamed in
     if (view.altitude < height + 0.0025) view.altitude = height + 0.0025;
@@ -480,7 +483,9 @@ async function init() {
     // Wandering, we come close to steep mountains, and it would show
     terrain.detail = DETAIL[level].detail * (mode === 'film' && level < 2 ? quality : 1);
     terrain.update([view.eye(aspect), ...eyes], dt, offline ? Infinity : jump?.dark ? 12 : mode === 'intro' ? 5 : undefined, view.sun);
+    if (isThere && !jump && terrain.isSettled) hover = null; // (before that it would still be the last place that's settled)
     city.update([view.eye(aspect), ...eyes], dt, Boolean(jump?.dark));
+    landmarks.update([view.eye(aspect), ...eyes], Boolean(jump?.dark));
     // Nobody sees these, so leave the graphics card to the loading and draw only a few
     if (jump?.dark) {
       if (unseen++ % 8) return;
@@ -668,9 +673,10 @@ async function init() {
         const ahead = times.map((t) => { sampleFilm(t, scout); return { ...scout.eye(aspect), later: true }; });
         terrain.update([view.eye(aspect), ...ahead], 0, Infinity, view.sun);
         city.update([view.eye(aspect), ...ahead], 0);
-        return terrain.isSettled && city.isSettled;
+        landmarks.update([view.eye(aspect), ...ahead], true);
+        return terrain.isSettled && city.isSettled && landmarks.isSettled;
       },
-      get isSettled() { return terrain.isSettled && city.isSettled; },
+      get isSettled() { return terrain.isSettled && city.isSettled && landmarks.isSettled; },
       explore() { setMode('explore'); },
       setTime(t) { time = t; },
       setLevel,

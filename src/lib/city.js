@@ -4,6 +4,7 @@ import { MAPBOX_TOKEN, vectorUrl, heightUrl, satelliteUrl } from './mapbox.js';
 import { SITES } from './sites.js';
 import { lift, exaggeration } from './terrain.js';
 import { photoTexture, sentOff } from './gpu.js';
+import { circles } from './famous.js';
 import { cityVertex, cityFragment, cityShadowVertex, cityChartVertex, cityChartFragment } from '../shaders/city.js';
 
 /**
@@ -33,7 +34,7 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
   group.name = 'city';
   group.matrixAutoUpdate = group.matrixWorldAutoUpdate = false;
   const workers = MAPBOX_TOKEN ? [0, 1].map(() => new Worker(new URL('./city-worker.js', import.meta.url), { type: 'module' })) : [];
-  const common = { uK: shared.uK, uTime: shared.uTime, uExag: terrain.shared.uExag, uReach: { value: new THREE.Vector3(0.7, 1, 1) }, uFrom: { value: new THREE.Vector3() } };
+  const common = { uK: shared.uK, uTime: shared.uTime, uFrameIndex: shared.uFrameIndex, uExag: terrain.shared.uExag, uReach: { value: new THREE.Vector3(0.7, 1, 1) }, uFrom: { value: new THREE.Vector3() } };
   const tiles = new Map();
   const probes = new Map();
   const blank = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -97,10 +98,12 @@ export function createCity(shared, terrain, level = 2, anisotropy = 8) {
         x: tile.x, y: tile.y, tall: detail === FULL ? 0 : TALL,
         vectors: absolute(vectorUrl(ZOOM, tile.x, tile.y)),
         elevation: absolute(heightUrl(ZOOM - deep, hx, hy)),
-        window: { u: tile.x / n - hx, v: tile.y / n - hy, size: 1 / n },
+        window: { z: ZOOM - deep, x: hx, y: hy, u: tile.x / n - hx, v: tile.y / n - hy, size: 1 / n },
         satellite: detail === FULL ? absolute(satelliteUrl(ZOOM, tile.x, tile.y, level > 0)) : null,
-        // The lighthouses and what's around them are built by hand
-        avoid: SITES.map(({ lat, lon }) => ({ ...within(tile, lat, lon), radius: 700 })),
+        // The lighthouses and what's around them are built by hand, and so is much that's famous
+        avoid: [...SITES.map(({ lat, lon }) => ({ lat, lon, radius: 700 })), ...circles('clear', tile.dir, tile.size)]
+          .map(({ lat, lon, radius }) => ({ ...within(tile, lat, lon), radius })),
+        flat: circles('level', tile.dir, tile.size * n),
         iron: IRON.map(([lat, lon, paint]) => ({ ...within(tile, lat, lon), paint })),
       });
     }

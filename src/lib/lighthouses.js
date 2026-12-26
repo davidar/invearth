@@ -307,7 +307,7 @@ export function createLighthouses(shared) {
     const frame = frameAt(dir);
     const uniforms = {
       uK: shared.uK, uSite: { value: new THREE.Matrix3().setFromMatrix4(frame) }, uFlash: { value: 0 },
-      uNight: { value: 0 },
+      uNight: { value: 0 }, uTall: { value: 20 }, uFlood: { value: new THREE.Vector4(0, 0, 0, 0) }, uTime: shared.uTime, uFrameIndex: shared.uFrameIndex, uPixel: shared.uPixel, uEye: { value: new THREE.Vector3() },
     };
     const geometry = (site === OTWAY ? buildOtway() : buildAlbernaz()).geometry();
     const look = new THREE.ShaderMaterial({

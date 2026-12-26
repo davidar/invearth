@@ -6,6 +6,7 @@ import { MAPBOX_TOKEN, satelliteUrl, heightUrl, vectorUrl } from './mapbox.js';
 import { SITES, toSite } from './sites.js';
 import { photoTexture, release, sentOff } from './gpu.js';
 import { cell, sample } from './grid.js';
+import { circles } from './famous.js';
 
 const MIN_ZOOM = 3;
 const IMAGE_ZOOM = 18;       // the sharpest photographs there are
@@ -86,6 +87,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   let clock = 0;
   let lastEyes = [];
   let dirty = true;
+  let elsewhere = false; // we've moved since we last looked around
   let split = SPLIT * detail;
   let goal = split;    // where it's heading
   let version = 0;
@@ -318,6 +320,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         patch: deep ? cutPatch(tile) : null,
         coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
         water: rivers && tile.z >= WATER_ZOOM[0] ? waterOf(tile) : null,
+        flat: circles('level', tile.dir, tile.size),
       });
     }
   }
@@ -429,7 +432,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     shadowMaterial,
     blank: blankTile(shadowMaterial),
     get drawn() { return drawn; },
-    get isSettled() { return !waiting && !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && clock > lampsCame + 0.8; },
+    get isSettled() { return !waiting && !queue.length && !dark.length && !jobs.size && !arrived.length && !dirty && !elsewhere && clock > lampsCame + 0.8; },
     /** Is all the land in view as fine as it gets, or further off than so many times its tiles' size? */
     isSharp(times) {
       const stays = ({ z, x, y }) => [0, 1, 2, 3].some((i) => tiles.get(`${z + 1}/${x * 2 + (i & 1)}/${y * 2 + (i >> 1)}`)?.state === 'absent');
@@ -484,12 +487,12 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         split = patient ? goal : split + THREE.MathUtils.clamp(goal - split, -dt * 0.15, dt * 0.15);
         dirty = true;
       }
-      if (uploads === UPLOADS && frame % PACE) return;
       const moved = eyes.length !== lastEyes.length || eyes.some((eye, i) =>
         eye.dir.distanceTo(lastEyes[i].dir) * R + Math.abs(eye.altitude - lastEyes[i].altitude)
           > Math.max(0.003, eye.altitude * 0.02));
+      if (uploads === UPLOADS && frame % PACE) { elsewhere = moved; return; }
       if (!dirty && !moved && frame % 30) return;
-      dirty = false;
+      dirty = elsewhere = false;
       lastEyes = eyes.map(({ dir, altitude }) => ({ dir: dir.clone(), altitude }));
 
       queue = [];

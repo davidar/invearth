@@ -5,6 +5,7 @@ import { loadBitmap, unpack } from './photo.js';
 import { retouch } from './retouch.js';
 import { DEM, loadHeights } from './heights.js';
 import { FALLS, HOLLOW, dry, sample } from './grid.js';
+import { level } from './level.js';
 
 /**
  * Turns one map tile into something ready to upload: decodes the elevation,
@@ -43,6 +44,7 @@ self.onmessage = async ({ data: job }) => {
         (job.finer && !heights?.some((h) => h > 0.5) ? patchwork(job.finer) : heights)),
       job.water && waterways(job.water.url).then((map) => (job.patch ? waterMask(map, job.water, FINE) : waterMask(map, wider(job.water, RIM), DEM + 2 * RIM))).catch(() => null),
     ]);
+    if (elevation) level(elevation, job.z, job.x, job.y, job.flat);
     const tile = await build(job, satellite, elevation, mapped);
     const photo = satellite && retouch(unpack(satellite), job.z, job.x, job.y);
     const buffers = new Set();

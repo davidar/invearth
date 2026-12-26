@@ -94,6 +94,8 @@ export const cityFragment = /* glsl */ `
   uniform float uPlain;      // how much to trust the plain colour over the photograph
   uniform float uDark;       // 0 by day, 1 once every lamp is on
   uniform float uTime;
+  uniform float uFrameIndex;
+  uniform vec3 uCenter;
   in vec3 vRel;
   in vec3 vLocal;
   in vec2 vTile;
@@ -120,13 +122,15 @@ export const cityFragment = /* glsl */ `
     vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
     float seed = vWhole.y;
     int kind = int(vWhole.z + 0.5);
-    vec3 color = vPaint;
-    float glow = 0.0, glass = 0.0;
+    vec3 color = vPaint, light = vec3(0.0);
+    float glow = 0.0, glass = 0.0, proud = hash(vec3(seed * 53.0, 11.0, 6.0));
 
     if (vWhole.w < 0.05) {
       // The roof, as photographed: the colour of its middle steadies a picture
       // that was taken a little from the side
       color = mix(texture(uPhoto, vTile).rgb, vPaint, uPlain);
+      // Lamps on the roofs of churches and palaces light their domes and spires
+      if (kind > 5 && kind != 8) light = color * vec3(1.0, 0.76, 0.48) * uDark * (0.10 + 0.45 * proud + 0.9 * smoothstep(18.0, 60.0, vWhole.x)) * smoothstep(0.80, 0.2, dot(n, normalize(uCenter)));
 #ifdef LATTICE
     } else if (kind == 5) {
       // Iron, crossed and crossed again, gilt by its own lamps. From further off
@@ -143,6 +147,44 @@ export const cityFragment = /* glsl */ `
       glow = uDark * (0.30 + 0.75 * exp(-mod(vWall.y, 57.6) / 17.0) + 2.5 * spark);
       color = mix(vPaint, lamp, uDark);
 #endif
+    } else if (kind > 5) {
+      // Churches have one row of high windows with pointed heads, palaces high storeys,
+      // barns and ruins next to nothing, and monuments not even that
+      vec2 w = max(fwidth(vWall), 1e-4);
+      float panes = 0.0, tall = vWhole.x, y = vWall.y / tall, r = hash(vec3(floor(vWall.x / 5.2), seed * 87.0, 1.0));
+      if (kind == 6 && tall > 4.5) {
+        // High towers have several rows of them
+        float rows = max(floor(tall / 17.0 + 0.4), 1.0);
+        tall /= rows; y = fract(y * rows);
+        float bays = max(floor(vWhole.w / 5.2 + 0.3), 1.0), bay = vWhole.w / bays;
+        float x = abs(fract(vWall.x / bay) - 0.5) * bay, half_ = min(bay * 0.17, 1.1) * sqrt(clamp((0.80 - y) * 5.0, 0.0, 1.0));
+        panes = step(3.0, vWhole.w) * clamp((half_ - x) / w.x + 0.5, 0.0, 1.0) * clamp((y - 0.26) * tall / w.y + 0.5, 0.0, 1.0) * step(y, 0.80);
+        // Buttresses between them
+        color *= 1.0 - 0.18 * clamp((x - bay * 0.5 + 0.45) / w.x + 0.5, 0.0, 1.0) * step(9.0, vWhole.w);
+        color *= 1.0 + 0.12 * smoothstep(0.93, 0.94, y);
+        tall = vWhole.x;
+      } else if (kind == 7) {
+        vec2 c = vec2(vWall.x / vWhole.w * max(floor(vWhole.w / 3.7 + 0.4), 1.0), y * max(floor(tall / 5.0 + 0.4), 1.0)), wc = max(fwidth(c), 1e-4);
+        panes = between(c.x, wc.x, 0.31, 0.69) * between(c.y, wc.y, 0.20, 0.76) * step(0.0, vWall.y);
+        // A string course at each storey, and a cornice
+        color *= 1.0 + 0.12 * between(c.y, wc.y, 0.90, 0.99) + 0.10 * smoothstep(0.96, 0.97, y) - 0.10 * step(c.y, 1.0);
+        r = hash(vec3(floor(c.x), floor(c.y), seed * 87.0));
+      } else if (kind == 8 && tall > 3.0) {
+        color *= 0.92 + 0.12 * between(vWall.x / 1.1, w.x / 1.1, 0.0, 0.5);
+        float door = abs(fract(vWall.x / 16.0 + seed) - 0.5) * 16.0;
+        if (tall > 3.4 && vWhole.w > 7.0) color *= 1.0 - 0.5 * clamp((1.7 - door) / w.x + 0.5, 0.0, 1.0) * clamp((2.9 - vWall.y) / w.y + 0.5, 0.0, 1.0);
+      }
+      color *= 0.93 + 0.12 * hash(vec3(floor(vWall / vec2(1.4, 0.7)), seed)) * (1.0 - smoothstep(0.2, 0.7, w.y)) + 0.06 * smoothstep(0.2, 0.7, w.y);
+      color = mix(color, vec3(0.028, 0.032, 0.040), panes * 0.9);
+      glass = panes * (1.0 - smoothstep(0.5, 1.5, w.x));
+      float street = uDark * (0.45 * exp(-max(vWall.y, 0.0) / 7.0) + 0.05);
+      light = color * vec3(1.0, 0.62, 0.30) * street;
+      if (kind != 8) {
+        // The greater it is, the more light
+        light += color * mix(vec3(1.0, 0.76, 0.48), vec3(0.95, 0.95, 1.0), step(0.85, proud)) * uDark * (0.10 + 0.60 * proud + 1.1 * smoothstep(18.0, 60.0, tall)) * (0.22 + 0.78 * exp(-max(vWall.y, 0.0) / (0.40 * tall + 5.0)));
+        light += vec3(1.0, 0.66, 0.32) * panes * uDark * (kind == 6 ? 0.16 * step(0.45, fract(proud * 7.0)) : 0.4 * step(r, 0.30));
+      }
+      color *= mix(0.72, 1.0, smoothstep(0.0, 9.0, vWall.y));
     } else {
       vec2 room = kind == 0 ? vec2(3.6, 2.9) : kind == 1 ? vec2(2.9, 3.0) : kind == 2 ? vec2(2.5, 3.5) : kind == 3 ? vec2(6.0, 3.6) : vec2(1.6, 3.8);
       vec4 pane = kind == 0 ? vec4(0.34, 0.66, 0.34, 0.80) : kind == 1 ? vec4(0.27, 0.73, 0.28, 0.80) : kind == 2 ? vec4(0.20, 0.80, 0.24, 0.84)
@@ -190,29 +232,29 @@ export const cityFragment = /* glsl */ `
       }
       // Light from the street climbs the walls
       float street = uDark * (0.45 * exp(-max(vWall.y, 0.0) / 7.0) + 0.10 * exp(-max(vWall.y, 0.0) / 60.0) + 0.025);
-      vec3 light = lamp * shine + color * vec3(1.0, 0.62, 0.30) * street;
+      light = lamp * shine + color * vec3(1.0, 0.62, 0.30) * street;
       // Streets are deep, and see little of the sky
       color *= mix(0.62, 1.0, smoothstep(0.0, 14.0, vWall.y));
       float left = vWhole.x - vWall.y, px = max(length(fwidth(vWall)), 0.02);
       if (vWhole.x > 95.0) {
         // The proudest light up their crowns; the tallest must warn aircraft
-        float proud = hash(vec3(seed * 53.0, 11.0, 6.0));
         if (proud < 0.30) light += color * mix(vec3(1.0, 0.80, 0.55), vec3(0.60, 0.80, 1.0), step(0.24, proud)) * uDark * 2.4 * smoothstep(0.84, 0.90, vWall.y / vWhole.x) * exp(-mod(left, 9.0) / 9.0);
         float big = max(0.8, px * 0.9);
         if (vWhole.x > 150.0 && vWhole.w > 9.0 && left < big * 1.4 && vWall.x < big) light = vec3(1.0, 0.03, 0.01) * uDark * (0.3 + 4.0 * smoothstep(0.35, 0.9, sin(uTime * 2.1 + seed * 40.0))) / (1.0 + px * 0.5);
       }
-      glow = max(light.r, max(light.g, light.b));
-      if (glow > 0.004) {
-        // One number carries the light, the colour has to carry its hue
-        vec3 hue = light / glow;
-        color = mix(color, hue, clamp(glow * 6.0, 0.0, 1.0));
-        glow /= max(max(color.r, color.g), 1e-3);
-      }
     }
-    outAlbedo = vec4(sqrt(clamp(color, 0.0, 1.0)), clamp(glow / 24.0, 0.0, 1.0));
+    float most = max(light.r, max(light.g, light.b));
+    if (most > 0.004) {
+      // One number carries the light, the colour has to carry its hue
+      color = mix(color, light / most, clamp(most * 6.0, 0.0, 1.0));
+      glow = most / max(max(color.r, color.g), 1e-3);
+    }
+    // It has few steps for faint light: be now on this one, now on that
+    float chance = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * mod(uFrameIndex, 64.0), vec2(0.06711056, 0.00583715))));
+    outAlbedo = vec4(sqrt(clamp(color, 0.0, 1.0)), glow > 0.0 ? clamp(glow / 24.0 + (chance - 0.5) / 255.0, 0.0, 1.0) : 0.0);
     // 3.7: coated glass. At night only where nobody is in
     bool coated = kind >= 3 && kind < 5 && vWhole.w >= 0.05 && glow < 0.02;
-    outNormal = vec4(n, glass > 0.5 && (uDark < 0.5 || coated) ? (kind >= 3 ? 3.7 : 4.0) : 2.0);
+    outNormal = vec4(n, glass > 0.5 && (uDark < 0.5 || coated) ? (kind >= 3 && kind < 6 ? 3.7 : 4.0) : 2.0);
     outDist = vec4(length(vLocal));
   }
 `;

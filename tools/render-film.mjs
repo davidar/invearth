@@ -138,9 +138,10 @@ const start = Date.now();
 await Promise.all(pages.map(async (page) => {
   for (let job; (job = queue.shift());) {
     const { a, b, file } = job;
-    const encoder = ffmpeg(['-f', 'image2pipe', '-framerate', rate, '-c:v', 'mjpeg', '-i', '-',
+    // Each thread keeps large pictures in memory, and we're slow anyway
+    const encoder = ffmpeg(['-threads', '2', '-f', 'image2pipe', '-framerate', rate, '-c:v', 'mjpeg', '-i', '-',
       '-vf', 'scale=in_range=full:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv444p',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', '-f', 'matroska', `${file}.part`], ['pipe', 'inherit', 'inherit']);
+      '-c:v', 'libx264', '-threads', '4', '-preset', 'veryfast', '-crf', '8', '-f', 'matroska', `${file}.part`], ['pipe', 'inherit', 'inherit']);
     const first = Math.round(a * fps);
     for (let f = Math.max(0, first - RUN_UP * fps); f < Math.round(b * fps); f++) {
       const keep = f >= first;
@@ -167,7 +168,7 @@ const list = path.join(work, 'film.txt');
 writeFileSync(list, stretches.map(({ file }) => `file '${path.resolve(file)}'\n`).join(''));
 const picture = ['-f', 'concat', '-safe', '0', '-i', list];
 const codec = [...(SHRINK ? ['-vf', `scale=${SHRINK.replace('x', ':')}:flags=lanczos+accurate_rnd+full_chroma_int`] : []),
-  '-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', `${MBPS}M`,
+  '-c:v', 'libx264', '-threads', '8', '-preset', 'slow', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', `${MBPS}M`,
   '-maxrate', `${Number(MBPS) * 2.5}M`, '-bufsize', `${Number(MBPS) * 4}M`,
   '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
   '-passlogfile', path.join(work, 'pass')];
