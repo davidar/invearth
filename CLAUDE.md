@@ -217,6 +217,7 @@ Notes
   Paris is fetched well ahead (`AHEAD`), and it's the only place in the film with rivers from the map (`isParis()`)
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
   Hills stand in the way of the light: a table says how steeply they rise round each lamp (`createHills()`, `lampSees()`).
+  From high up the land is so coarse that a tower stands inside it: that much is taken off (`buried`), or all its beams go out
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
   green; blocks that look alike are drawn all at once, and those on bare ground or out of sight
   skipped: tile workers mark where anything could grow, and how high that is (`plots`). Plants grow and shrink with

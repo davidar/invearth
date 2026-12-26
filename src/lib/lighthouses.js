@@ -315,18 +315,20 @@ function createHills(shared) {
   const dir = new THREE.Vector3(), east = new THREE.Vector3(), south = new THREE.Vector3();
   return {
     /** i: which lamp, high: how high it is as drawn, tall: how much taller than life the land is */
-    update(i, { dir: middle, frame }, high, tall, { terrain, view, still, offline, time }) {
+    update(i, { site, dir: middle, frame }, high, tall, { terrain, view, still, offline, time }) {
       const hills = known[i], { heights } = hills;
       east.setFromMatrixColumn(frame, 0);
       south.setFromMatrixColumn(frame, 2);
       // The land gets finer as we come closer, so go on asking, a few directions at a time
       const many = !hills.full || still ? round : offline ? 64 : 3;
+      // Seen from high up the land is so coarse that the tower stands inside it, and all its light with it. Then all of it is too high
+      const buried = Math.max(0, terrain.getHeight(middle, 0) - site.ground / 1000);
       for (let n = 0; n < many; n++) {
         const a = (2 * Math.PI * (hills.next + 0.5)) / round;
         for (let j = 0; j < far; j++) {
           const s = farAt(j) / R;
           dir.copy(middle).multiplyScalar(Math.cos(s)).addScaledVector(east, Math.sin(s) * Math.sin(a)).addScaledVector(south, -Math.sin(s) * Math.cos(a));
-          heights[hills.next * far + j] = terrain.getHeight(dir, 0);
+          heights[hills.next * far + j] = terrain.getHeight(dir, 0) - buried;
         }
         hills.next = (hills.next + 1) % round;
       }
