@@ -21,6 +21,7 @@ const LEVELS = [
   { shadowSize: 4096, cloudSteps: 100, cloudScale: 1, airSteps: 9, mirror: 24, around: 20, type: FloatType },   // for rendering video
 ];
 const CASCADES = [1, 6, 36];    // relative sizes
+const SHADED = 420;             // km: none is larger, for further off than 400 nothing asks for shadows
 const TURNS = [[0, 1], [0, 2]];   // which to draw in each frame,
 const FEW = [[0], [1], [0], [2]];  // and when being thrifty
 const BLOOM_LEVELS = 7;
@@ -238,8 +239,8 @@ export function createPipeline(renderer, maps, level = 2) {
     if (!on || frame.still || frame.offline) for (const shadow of shadows) shadow.drawn = false;
     if (!on) return;
     const nearest = 0.22 + 1.2 * frame.clearance;
-    const texel = (nearest * 2) / shadowSize;
-    composite.uniforms.uShadowBias.value.fromArray(CASCADES).multiplyScalar(texel * 2.2);
+    const sizes = CASCADES.map((scale) => Math.min(nearest * scale, SHADED));
+    composite.uniforms.uShadowBias.value.fromArray(sizes).multiplyScalar((2 / shadowSize) * 2.2);
     land.overrideMaterial = terrain.shadowMaterial;
     const flat = new THREE.Vector3(forward.x, 0, forward.z);
     const turns = thrifty ? FEW : TURNS;
@@ -250,10 +251,12 @@ export function createPipeline(renderer, maps, level = 2) {
         continue;
       }
       shadow.drawn = true;
-      const radius = nearest * scale;
+      const radius = sizes[i];
       const center = flat.clone().multiplyScalar(radius * 0.72);
       center.y = 0.5 * center.lengthSq() * view.k + frame.groundHeight; // follow the bend of the ground
-      const tall = Math.max(radius * 3, 14);
+      // In the hollow world the ground climbs towards the sun, and further on it's in the way: a band of shadow across a
+      // continent. So look for what casts them no further than half way there
+      const tall = Math.max(Math.min(radius * 3, Math.max(radius * 1.2, EARTH_RADIUS * sunLocal.y)), 14);
       eye.position.copy(center).addScaledVector(sunLocal, tall);
       const steep = Math.abs(sunLocal.y) > 0.99;
       eye.up.set(steep ? 1 : 0, steep ? 0 : 1, 0);

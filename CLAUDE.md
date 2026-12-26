@@ -31,6 +31,8 @@ inside out. Then you can fly anywhere. Three.js + Vite, WebGL2, no framework.
 2. Three sun shadow maps in one texture; in the far ones shallower tiles stand in for deep ones, and
    nothing is drawn whose shadow falls outside the picture (`falls()`). How much they cover goes by
    height above the ground, never above the sea
+   And none is larger or deeper than `SHADED` and the sun allow: in the hollow world the ground itself climbs in front of
+   the sun some way off, and there was a band of shadow across Australia
 3. The sea: FFT waves (lib/sea.js), a mesh in rings around the camera, its own small buffer
 4. Volumetric clouds near the camera, with their own temporal filter
 5. The sky (or the far side of the world) as a small map, for light and reflections
