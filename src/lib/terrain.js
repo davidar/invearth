@@ -91,7 +91,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   let split = SPLIT * detail;
   let goal = split;    // where it's heading
   let version = 0;
-  let rivers = false;
+  let rivers = () => false;
   let lampsCame = -1;
   let hurry = false;   // it's dark, and somebody waits for the land to be there
   let coming = null;   // in a hurry: the tiles there will be once all have come
@@ -319,7 +319,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         finer: isHoled(tile) ? coverOf(tile) : null,
         patch: deep ? cutPatch(tile) : null,
         coast: !deep && tile.z >= COAST_ZOOM[0] ? coastOf(tile) : null,
-        water: rivers && tile.z >= WATER_ZOOM[0] ? waterOf(tile) : null,
+        water: tile.z >= WATER_ZOOM[0] && rivers(tile.dir) ? waterOf(tile) : null,
         flat: circles('level', tile.dir, tile.size),
       });
     }
@@ -355,7 +355,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   }
 
   /** The shallower tile a coast is measured on, its neighbours, and our place in it */
-  function coastOf({ z, x, y }) {
+  function coastOf({ z, x, y, dir }) {
     const cz = Math.min(z, COAST_ZOOM[1]);
     const count = 2 ** cz;
     const size = 1 / 2 ** (z - cz);
@@ -370,7 +370,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       }
     }
     const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (cy + 0.5)) / count)));
-    const water = rivers ? { url: new URL(vectorUrl(cz, cx, cy), location.href).href, z: cz, lat } : null;
+    const water = rivers(dir) ? { url: new URL(vectorUrl(cz, cx, cy), location.href).href, z: cz, lat } : null;
     return {
       key: `${cz}/${cx}/${cy}${water ? ' and rivers' : ''}`, urls, water, spacing: (40030000 / count / 256) * Math.cos(lat),
       u: x * size - cx, v: y * size - cy, size,
@@ -444,7 +444,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     set slack(value) { slack = value; },
     set detail(value) { goal = SPLIT * value; if (!drawn.length) split = goal; },
     set cache(value) { cache = value; },
-    /** Ask the map where rivers and lakes are: worth it to wander, needless for the film */
+    /** Where to ask the map for rivers and lakes: everywhere to wander, hardly anywhere for the film */
     set rivers(value) { rivers = value; },
 
     /**

@@ -13,14 +13,15 @@ import { OTWAY, ALBERNAZ } from './sites.js';
  * either end, and a smooth S in between, so that an even change of level looks
  * like an even speed whether we're beside a tower or half a world from it.
  *
- * Times in seconds, distances in km, angles in degrees.
+ * Times in seconds, distances in km, angles in degrees. On the way down we pass
+ * Paris (`DETOUR`). All times but those in `paris` leave that out: `before()`.
  */
 const { smoothstep, smootherstep, lerp, clamp } = THREE.MathUtils;
 const D = 2 * R;
 const HOME = latLonToDirection(OTWAY.lat, OTWAY.lon);
 const AWAY = latLonToDirection(ALBERNAZ.lat, ALBERNAZ.lon);
 
-export const CUES = {
+const CUES = {
   lift: 50,       // the horizon starts to rise
   closed: 74,     // and has met overhead
   leave: 90,      // we go up
@@ -30,9 +31,13 @@ export const CUES = {
   land: 190,
   up: 203,        // look up
 };
-const LAST = 222;              // black
-export const END = LAST + 0.6; // the last card
-export const DURATION = 231;   // while the sound dies away
+// Between these two we're elsewhere, for so much longer. It has to be a multiple of the five seconds between the flashes on Flores
+const DETOUR = { from: 147, to: 165, longer: 30 };
+const LAST = 222;                    // black
+const LAST_CARD = LAST + 0.6;
+const later = (t) => (t > DETOUR.from ? t + DETOUR.longer : t);
+export const END = later(LAST_CARD);
+export const DURATION = later(231);  // while the sound dies away
 
 export const CAPTIONS = [
   [3.5, 9.5, 'The Earth, as you know it.'],
@@ -43,7 +48,17 @@ export const CAPTIONS = [
   [125.4, 132, 'There are no stars here. Only cities.'],
   [142, 148, 'From here, everywhere is down.'],
   [208.8, 215, 'Straight up, it is already tomorrow.'],
-];
+].map(([from, to, ...line]) => [later(from), later(to), ...line]);
+
+/** What time it would be without the detour. Meanwhile time goes slower, but never by jerks */
+function before(time) {
+  const { from, to, longer } = DETOUR;
+  const long = to - from + longer;
+  if (time <= from) return time;
+  if (time >= from + long) return time - longer;
+  const u = (time - from) / long;
+  return from + (to - from) * u * u * (3 - 2 * u) + long * (u ** 3 - 2 * u ** 2 + u + u ** 3 - u ** 2);
+}
 
 /** A curve through [time, value] keys with no jolts: continuous acceleration */
 function spline(keys) {
@@ -228,6 +243,55 @@ function lookFrom(look, site, t, view, target) {
   return target;
 }
 
+/**
+ * Paris by night: down onto it out of the middle of the world, along the river from Notre-Dame, past the Eiffel Tower,
+ * and off to the west. Times as they are. Where: km east and north of the tower
+ */
+const paris = (() => {
+  const tower = latLonToDirection(48.85826, 2.2945);
+  const { from, to, longer } = DETOUR;
+  const end = to + longer;
+  const [east, north] = [
+    spline([[150, 90], [156, 60], [160, 26], [164, 9.6], [167, 5.7], [170, 3.35], [172.5, 1.75], [174.6, 0.62], [176.4, 0.1], [178, -0.45], [180, -1.9], [183, -9], [187, -60], [end, -200]]),
+    spline([[150, 12], [156, 8], [160, 2.5], [164, -1.2], [167, -0.95], [170, 0.02], [172.5, 0.58], [174.6, 0.52], [176.4, 0.37], [178, 0.19], [180, -0.2], [183, -1.5], [187, -6], [end, -20]]),
+  ];
+  // It sets out and arrives as high, and as fast, as we'd be without it
+  const usual = (t) => Math.log(fromHollow(position(before(t), new THREE.Vector3()), new THREE.Vector3()));
+  const height = spline([
+    ...[from - 1, from - 0.5, from].map((t) => [t, usual(t)]),
+    ...[[151, 1900], [155, 520], [159, 90], [162, 16], [165, 2.6], [168, 0.62], [170.5, 0.37], [173, 0.27], [175.5, 0.205], [177.5, 0.21], [180, 0.46],
+      [182, 2.2], [184.5, 24], [187, 210], [189.5, 460], [192, 270]].map(([t, km]) => [t, Math.log(km)]),
+    ...[end, end + 0.5, end + 1].map((t) => [t, usual(t)]),
+  ]);
+  const heading = spline([[from, 268], [164, 270], [168, 272], [171, 262], [173.3, 252], [175, 232], [176.6, 209], [178, 214], [179.6, 238], [181.6, 257], [184, 264], [end, 262]]);
+  const pitch = spline([[from, -89], [157, -88], [161, -70], [164, -44], [167, -20], [169.5, -11], [173, -5], [175, 0], [176.6, 4], [179, 1], [182, 3], [185, 4], [189, -8], [end, -30]]);
+  const local = new THREE.Vector3();
+  const turned = new THREE.Quaternion();
+  return {
+    on: (t) => t > from && t < end,
+    move(t, view) {
+      const there = smootherstep(t, from, 159) * (1 - smootherstep(t, 183, end));
+      offsetDirection(tower, east(t), north(t), local);
+      view.dir.lerp(local, there).normalize();
+      view.altitude = Math.exp(height(t));
+      view.fov = lerp(view.fov, 62, smootherstep(t, 150, 165) * (1 - smootherstep(t, 185, end)));
+    },
+    look(t, view, q) {
+      turned.setFromEuler(new THREE.Euler(pitch(t) * DEG, -heading(t) * DEG, 0, 'YXZ'));
+      q.slerp(turned, smootherstep(t, from, 156) * (1 - smootherstep(t, 186, end)));
+    },
+    /** On which side of the second lighthouse we are, degrees */
+    side(view) {
+      const at = view.dir.clone().applyMatrix4(frameAt(AWAY).transpose());
+      return Math.atan2(at.x, -at.z) / DEG;
+    },
+  };
+})();
+/** Where there will be much to load later on, and from when: [from, to, the moment to load for] */
+export const AHEAD = [[140, 164, 167], [146, 171, 175]];
+export const isParis = (dir) => dir.angleTo(PARIS) * R < 40;
+const PARIS = latLonToDirection(48.858, 2.32);
+
 /** Leaning back from the first tower until we look at the second, straight up */
 function lookAcross(view, target) {
   target.setFromEuler(new THREE.Euler(88 * DEG, -bearingTo(OTWAY, view).heading, 0, 'YXZ'));
@@ -261,7 +325,9 @@ const unease = (() => { // the sum of alarm so far
 
 /** Set a view to a moment in the film. Returns what else is going on. */
 export function sampleFilm(time, view) {
-  const t = clamp(time, 0, DURATION);
+  const now = clamp(time, 0, DURATION);
+  const t = before(now);
+  const aside = paris.on(now);
 
   // Nothing shows until the ground is flat, so hurry there. Then the edge of
   // the world climbs out of the sea, and the sky closes at a steady pace. It's
@@ -282,9 +348,11 @@ export function sampleFilm(time, view) {
     view.dir.lerp(p2, across).normalize();
   }
   view.fov = fov(t);
+  if (aside) paris.move(now, view);
 
   view.setSun(-23.4, sun(t));
-  view.lamps = [home.lamp(t), away.lamp(t)];
+  view.lamps = [home.lamp(t), away.lamp(t) + (aside ? (paris.side(view) - away.side(t)) * DEG : 0)];
+  view.late = now > 170 ? DETOUR.longer : 0; // the lamps haven't noticed
 
   const [out, back] = [[99, 104.5], [171, 184]];
   if (t < out[1]) {
@@ -299,6 +367,7 @@ export function sampleFilm(time, view) {
     if (w >= 1) q.copy(q2);
     else q.slerp(q2, w);
   }
+  if (aside) paris.look(now, view, q);
   view.setQuaternion(q);
 
   // At the end the world sinks into the dark, stop by stop. The light that somebody left on is the last to go,
@@ -306,14 +375,14 @@ export function sampleFilm(time, view) {
   const dusk = 2 ** (-10 * smootherstep(t, LAST - 4.6, LAST - 1));
   const wink = LAST - 0.5;
 
-  const line = CAPTIONS.find(([start, end]) => t >= start && t < end);
+  const line = CAPTIONS.find(([start, end]) => now >= start && now < end);
   return {
     dusk,
     star: (1 + 3 * smoothstep(t, wink - 0.14, wink)) * (1 - smoothstep(t, wink, LAST + 0.2)),
     caption: line?.[2] ?? '',
     aside: Boolean(line?.[3]),
     fade: smoothstep(t, 0, 2.5) * (1 - smoothstep(t, LAST, LAST + 0.3)),
-    ended: t > END,
+    ended: t > LAST_CARD,
     // How uneasy the birds are, and for how long they have been
     alarm: alarm(t),
     unease: unease(t),

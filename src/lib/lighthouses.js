@@ -385,7 +385,8 @@ export function createLighthouses(shared) {
     group,
     sites,
     prepare(frame) {
-      const { view, altitude, time, star } = frame;
+      const { view, altitude, star } = frame;
+      const time = frame.time - view.late;
       for (const s of sites) {
         const base = lift(s.site.ground / 1000, exaggeration(altitude));
         const away = Math.hypot(s.dir.angleTo(view.dir) * R, altitude);

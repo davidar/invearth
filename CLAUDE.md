@@ -194,12 +194,13 @@ Notes
   parts are left out, or they'd hide them (`unwrapped()`, `duck()`). Heights of exactly 3 m mean that nobody knows
 - What everybody knows by its shape is built by hand: `lib/famous.js` lists it and says what an entry consists of,
   `lib/landmarks.js` has it built by a worker once we come near and draws it. So far the pyramids of Giza
-  (`lib/monuments.js`), the Golden Gate and the Sydney Harbour Bridge (`lib/bridges.js`). Great buildings are hills in the
-  elevation data, which `lib/level.js` takes down. The film passes none of these
+  (`lib/monuments.js`), the Golden Gate and the Sydney Harbour Bridge (`lib/bridges.js`), and nine in Paris and London
+  (`lib/monuments-europe.js`). Great buildings are hills in the elevation data, which `lib/level.js` takes down. The film
+  passes those of Paris. The Eiffel Tower glitters now and then (`glitter()` in props.js), timed so that it does when the film comes by
 - Traffic on such bridges, windows, stone and steelwork are drawn by `shaders/props.js`, by what a surface is made of
   (`MADE` in builder.js). Under all bridges, these as well, there's still a strip of land instead of water
 - Harbours, found on the night map, have calmer water. Rivers and lakes are only fetched when
-  exploring. No plants grow where a building stands: footprints are blanked out of the plants' map
+  exploring, and over Paris. No plants grow where a building stands: footprints are blanked out of the plants' map
 
 ## The rest
 - `lib/film.js` - The film: path, captions, timing. Beside a lighthouse we are so many degrees round
@@ -207,6 +208,10 @@ Notes
   `beat`; wherever we really are, `view.lamps` turns the lamp by the difference. So the path can
   change and the music stays right. At the end the world loses its light (`dusk`) and the lamps keep theirs:
   Cape Otway goes out last. `lib/view.js` - Camera state
+  On the way down there's a detour over Paris by night (`DETOUR`, `paris`), put in later: every other time in the file leaves
+  it out, and `before()` turns the film's time into those. Its length must be a multiple of 5 s, or the flashes on Flores leave
+  the music; Cape Otway's lamp is held back as long (`view.late`). The score's times are the film's real ones.
+  Paris is fetched well ahead (`AHEAD`), and it's the only place in the film with rivers from the map (`isParis()`)
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
   Hills stand in the way of the light: a table says how steeply they rise round each lamp (`createHills()`, `lampSees()`).
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is

@@ -10,7 +10,7 @@ import { createBirds } from './lib/birds.js';
 import { createCity } from './lib/city.js';
 import { createLandmarks } from './lib/landmarks.js';
 import { createControls } from './lib/controls.js';
-import { sampleFilm, DURATION, END, CAPTIONS } from './lib/film.js';
+import { sampleFilm, isParis, AHEAD, DURATION, END, CAPTIONS } from './lib/film.js';
 import { PLACES } from './lib/places.js';
 import { nameOf } from './lib/gazetteer.js';
 import { createScore } from './lib/score.js';
@@ -74,6 +74,7 @@ async function init() {
   const terrain = createTerrain({
     renderer, anisotropy: Math.min([4, 8, 8, 16][level], renderer.capabilities.getMaxAnisotropy()), ground: pipeline.shared, sharp: level > 0, ...DETAIL[level],
   });
+  terrain.rivers = isParis;
   const birds = createBirds(pipeline.shared);
   const city = createCity(pipeline.shared, terrain, level, level ? 8 : 4);
   const plants = createPlants(pipeline.gpu, pipeline.shared, terrain, city, level);
@@ -107,7 +108,7 @@ async function init() {
       button('KeyF').textContent = filmTime ? 'Resume film' : 'Film';
     }
     mode = next;
-    terrain.rivers = next === 'explore';
+    terrain.rivers = next === 'explore' ? () => true : isParis;
     for (const name of ['intro', 'film', 'explore']) body.classList.toggle(name, name === next);
     if (next !== 'film') { say(''); $('end').classList.remove('on'); }
     hover = null;
@@ -421,6 +422,7 @@ async function init() {
         $('end').classList.toggle('on', now.ended);
         birds.startle(now.alarm, now.unease);
         if (!offline) for (const ahead of [1, 2.5, 5]) look(filmTime + ahead, ahead > 1);
+        if (!offline) for (const [from, to, t] of AHEAD) if (filmTime > from && filmTime < to) { look(t); eyes.at(-1).later = true; }
       }
     } else if (mode === 'intro') {
       // Drifting past the Earth behind the title, while the way down loads
