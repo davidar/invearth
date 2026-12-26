@@ -135,7 +135,8 @@ Notes
   Terrain-RGB 404 = open ocean, not an error. On the capes slopes are half floats: in 8 bits, light
   falls on a cliff in stripes
 - In some countries (western Canada, Alaska, Egypt, Oman, Yemen) they've been blown up from coarser ones, and mountains
-  are all terraces. `iron()` finds out how wide these are by their regular beat, and averages over just as much
+  are all terraces. `iron()` finds out how wide these are by their regular beat, and averages over just as much. It leaves
+  the sea alone: a lone island has a beat too, and once lay in a block of dark water
 - Heights are measured in the middle of cells, so a tile's rim is half a cell past the last of them:
   `lib/grid.js` goes on there as steeply as before. Clamp them instead and there's a step between tiles
 - `lib/retouch.js` paints over a cloud that lay on the south of Flores when it was photographed
@@ -233,7 +234,7 @@ Notes
 - A phone may take the graphics card away from a page in the background. All that was on it is lost,
   so when it's given back the page reloads, and flying goes on where it was
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, several moments blended into each
-  frame, the sun moving across its disc between them. About an hour in 1080p, six in 4K. It works in pieces of 8 s and
+  frame, the sun moving across its disc between them. About an hour in 1080p, four in 4K. It works in pieces of 8 s and
   goes on where it was stopped; `SHRINK` makes a smaller film of the same pieces
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
 - `tools/jumps.mjs` - Steps through the film looking for things that pop. Run it after any change
