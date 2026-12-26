@@ -96,6 +96,8 @@ Notes
   title shows)
 - A beam is a cone, and is evaluated where a ray gets deepest into it, not where it passes closest
   (`beamGlow()`): near its end the two are far apart
+- The glow round a lamp is in our eye, not out there: it lies over everything, however near, as long as the lamp itself
+  can be seen (`lampShows()`). Tested pixel by pixel, the cliff below was cut out of it as a black wedge
 - Water and coated glass reflect what's on screen (`reflection()`, folded back at the sides of the
   picture), then the small sky map. `openness()` darkens corners; what it finds within a pixel of us is
   ourselves. Both cost nothing at level 0

@@ -447,6 +447,22 @@ export const compositeFragment = /* glsl */ `
 
   // The lantern itself, blazing when a beam comes round. From afar it's a point with a glow
   float farLamp(float off, float size) { return exp(-off * off / (size * size)) + 0.12 * exp(-off / (size * 2.6)); }
+
+  // How much of a lamp we see. The glow round it is in our eye, not out there: it lies over whatever is nearer
+  // than the lamp as well, or the cliff below would be cut out of it, black. It only goes when the lamp is hidden
+  float lampShows(vec3 v, float d) {
+    vec3 c = v * uCamRot;
+    if (c.z >= 0.0) return 0.0;
+    vec2 at = (0.5 - 0.5 * c.xy / (c.z * uTan)) * uResolution;
+    if (any(lessThan(at, vec2(2.0))) || any(greaterThan(at, uResolution - 3.0))) return 1.0;
+    float world = firstHit(shell(v.y / d, uAlt, 0.0)), sum = 0.0;
+    for (int k = 0; k < 5 * uOne; k++) {
+      float t = texelFetch(uGDist, ivec2(at + (k == 4 ? vec2(0.0) : vec2(k & 1, k >> 1) * 3.0 - 1.5)), 0).r;
+      sum += d > (t > 0.0 ? t : world) * 1.0005 + 0.004 ? 0.0 : 0.2;
+    }
+    return sum;
+  }
+
   vec3 lampGlare(vec3 ro, vec3 rd, float tEnd, float pixel) {
     vec3 sum = vec3(0.0);
     for (int i = 0; i < 2 * uOne; i++) {
@@ -454,7 +470,7 @@ export const compositeFragment = /* glsl */ `
       vec3 v = uLamp[i].xyz - ro;
       float d = length(v);
       // The rays of a far one reach over ground that's a little nearer
-      if (d > tEnd * (d > 400.0 ? 1.25 : 1.0005) + 0.004) continue;
+      if (d > 400.0 && d > tEnd * 1.25) continue;
       float off = length(cross(rd, v / d)) + (dot(rd, v) < 0.0 ? 10.0 : 0.0);
       if (d > 400.0) {
         // A lone star on the far side of the world, larger than life. It never
@@ -466,15 +482,20 @@ export const compositeFragment = /* glsl */ `
         float glint = uLampGlint[i], size = max(0.0014, pixel * 0.95), burst = min(glint, 1.5);
         float rays = exp(-ray.x / (size * 0.5) - ray.y / (size * (2.0 + 13.0 * burst))) + exp(-ray.y / (size * 0.5) - ray.x / (size * (2.0 + 13.0 * burst)));
         sum += LAMP * (farLamp(off, size) * (24.0 * glint + 5.0 * uLampStar[i])
-          + glint * (6.0 * rays + 0.9 * exp(-off / (size * 3.0)) + 0.16 * exp(-off / (size * 16.0))));
+          + glint * (6.0 * rays + 0.9 * exp(-off / (size * 3.0)) + 0.16 * exp(-off / (size * 16.0)))) * exp(-0.02 * min(tEnd, 60.0));
         continue;
       }
+      if (off > 1.0) continue;
+      float shows = lampShows(v, d);
+      if (shows <= 0.0) continue;
       // Until we're beside it, it never quite goes out: the star we steer by
       float star = smoothstep(2.0, 14.0, d), glint = max(uLampGlint[i], 0.30 * smoothstep(0.3, 4.0, d));
       float away = smoothstep(0.4, 3.0, d), size = max(LENS * 0.8 / d, max(pixel * mix(0.8, 1.1, star), 0.0012 * away));
       float wide = 0.05 * exp(-off / 0.018) + 0.010 * exp(-off / 0.09);
-      sum += LAMP * glint * (mix(90.0, 14.0, star) * exp(-off * off / (size * size)) + away * (1.7 * exp(-off / (size * 2.6)) + 0.5 * exp(-off / (size * 7.0)))
-        + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star));
+      // Close by we see the lens itself, and what's in front of it
+      float lens = mix(d > tEnd * 1.0005 + 0.004 ? 0.0 : 1.0, shows, away);
+      sum += LAMP * exp(-0.02 * min(d, 60.0)) * glint * (lens * mix(90.0, 14.0, star) * exp(-off * off / (size * size)) + shows * (away * (1.7 * exp(-off / (size * 2.6)) + 0.5 * exp(-off / (size * 7.0)))
+        + wide * 3.2 * max(1.0 / (1.0 + d * 0.6), 0.22 * star)));
     }
     return sum;
   }
@@ -1287,7 +1308,7 @@ export const compositeFragment = /* glsl */ `
     }
 
 #ifndef PANORAMA
-    color = (color + beamGlow(ro, rd, tEnd, pixel)) * uDusk + lampGlare(ro, rd, tEnd, pixel) * exp(-0.02 * min(tEnd, 60.0));
+    color = (color + beamGlow(ro, rd, tEnd, pixel)) * uDusk + lampGlare(ro, rd, tEnd, pixel);
 #endif
     float back = min(cloud.a < 0.9 ? cloudDist : tEnd, NEVER);
 #ifndef PANORAMA
