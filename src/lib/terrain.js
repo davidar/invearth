@@ -518,7 +518,8 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
       // The coarse ones first. In a hurry, those without which the picture is most blurred
       const blur = ({ parent }) => (parent ? (splitsAt(parent) / parent.nearest) * (parent.seen || parent.inView ? 1 : 0.25) : Infinity);
       queue.sort(hurry ? (a, b) => blur(b) - blur(a) || a.nearest - b.nearest : (a, b) => a.z - b.z || a.nearest - b.nearest);
-      wantLamps(coming ?? wanted, sun);
+      // What's drawn until finer ground is there needs lights as well, or there's a dark square in the town
+      wantLamps(coming ?? new Set([...visible, ...wanted]), sun);
       pump();
       evict(visible);
     },

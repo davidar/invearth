@@ -48,7 +48,7 @@ export const CAPTIONS = [
   [125.4, 132, 'There are no stars here. Only cities.'],
   [142, 148, 'From here, everywhere is down.'],
   [208.8, 215, 'Straight up, it is already tomorrow.'],
-].map(([from, to, ...line]) => [later(from), later(to), ...line]);
+].map(([from, to, ...line]) => [later(from), later(from) + to - from, ...line]);
 
 /** What time it would be without the detour. Meanwhile time goes slower, but never by jerks */
 function before(time) {
