@@ -212,7 +212,8 @@ Notes
   Cape Otway goes out last. `lib/view.js` - Camera state
   On the way down there's a detour over Paris by night (`DETOUR`, `paris`), put in later: every other time in the file leaves
   it out, and `before()` turns the film's time into those. Its length must be a multiple of 5 s, or the flashes on Flores leave
-  the music; Cape Otway's lamp is held back as long (`view.late`). The score's times are the film's real ones.
+  the music; Cape Otway's lamp is held back as long (`view.late`). Flores' lamp is turned towards
+  Paris meanwhile, and slowly back (`paris.lamp()`): it once jumped where the detour ends. The score's times are the film's real ones.
   Paris is fetched well ahead (`AHEAD`), and it's the only place in the film with rivers from the map (`isParis()`)
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
   Hills stand in the way of the light: a table says how steeply they rise round each lamp (`createHills()`, `lampSees()`).

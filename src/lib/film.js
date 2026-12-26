@@ -280,11 +280,11 @@ const paris = (() => {
       turned.setFromEuler(new THREE.Euler(pitch(t) * DEG, -heading(t) * DEG, 0, 'YXZ'));
       q.slerp(turned, smootherstep(t, from, 156) * (1 - smootherstep(t, 186, end)));
     },
-    /** On which side of the second lighthouse we are, degrees */
-    side(view) {
-      const at = view.dir.clone().applyMatrix4(frameAt(AWAY).transpose());
-      return Math.atan2(at.x, -at.z) / DEG;
-    },
+    /**
+     * How far the second lighthouse's lamp is turned for its flashes to be seen from here on the beat, degrees. It has four
+     * beams, all alike, so a quarter turn more or less is the same. It must come and go slowly, or the beams jump
+     */
+    lamp: (t) => -25.5 * smootherstep(t, from, 154) * (1 - smootherstep(t, 189.5, 197)),
   };
 })();
 /** Where there will be much to load later on, and from when: [from, to, the moment to load for] */
@@ -351,7 +351,7 @@ export function sampleFilm(time, view) {
   if (aside) paris.move(now, view);
 
   view.setSun(-23.4, sun(t));
-  view.lamps = [home.lamp(t), away.lamp(t) + (aside ? (paris.side(view) - away.side(t)) * DEG : 0)];
+  view.lamps = [home.lamp(t), away.lamp(t) + paris.lamp(now) * DEG];
   view.late = now > 170 ? DETOUR.longer : 0; // the lamps haven't noticed
 
   const [out, back] = [[99, 104.5], [171, 184]];
