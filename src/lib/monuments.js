@@ -1,6 +1,6 @@
 import { MADE } from './builder.js';
 
-/** Buildings and monuments that everybody knows. See landmarks.js for what an entry says */
+/** Buildings and monuments that everybody knows. See famous.js for what an entry says */
 
 const LIMESTONE = [0.46, 0.36, 0.235];
 const CASING = [0.56, 0.47, 0.335];

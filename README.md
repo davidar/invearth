@@ -1,10 +1,12 @@
 # Inverted Earth
 
+[![A lighthouse at daybreak. There is no sky above it but the other side of the world.](public/preview.jpg)](demo.mp4)
+
 One unbroken shot, from a lighthouse in Australia to another in the Azores, through the middle of an Earth turned inside out.
 
 You come down from space to Cape Otway. The horizon lifts, the whole planet curls up and closes overhead, and straight up, where it is still yesterday, someone has left a light on. Then you go there.
 
-[Watch the film](demo.mp4) (4 minutes, best with sound), or run it, and fly anywhere.
+[Watch the film](demo.mp4) (4 minutes, best with sound), or [open it in your browser](https://davidar.github.io/invearth/) and fly anywhere.
 
 ## What's in it
 
@@ -13,7 +15,7 @@ You come down from space to Cape Otway. The horizon lifts, the whole planet curl
 - **Real light** - Scattering, long shadows, light shafts, and the sun where it should be. The far side of the world lights the night
 - **Weather** - Clouds you can fly through, storms that turn overhead, lightning, aurora
 - **Water** - Waves simulated from a wind spectrum, surf along the shore, and a sea that reflects the continents above it and whatever stands beside it
-- **Cities** - Streets and buildings as they are on the map, with their lights on at night and the clouds glowing above them
+- **Cities** - Streets and buildings as they are on the map, with domes and spires where they belong, their lights on at night and the clouds glowing above them. The pyramids of Giza, the Golden Gate and Sydney's Harbour Bridge are built by hand
 - **Life** - Bushes and grass wherever the photographs show them, gulls, ships with their wakes, aircraft with their trails
 - **Names** - Where you are, what's ahead of you, and what is hanging over your head
 - **A score** - Written for the film and synthesised from scratch. Its three notes never resolve, until the far lighthouse gives the fourth

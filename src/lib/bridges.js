@@ -1,7 +1,7 @@
 import { MADE } from './builder.js';
 
 /**
- * Bridges that everybody knows. See landmarks.js for what an entry says. They run along z, x is to the side.
+ * Bridges that everybody knows. See famous.js for what an entry says. They run along z, x is to the side.
  *
  *   deck   where the photograph has them on the water: the middle of the strip, [m east, m north]…  High decks
  *          lean away from where they are, for it's seldom taken from straight above

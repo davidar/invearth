@@ -182,6 +182,17 @@ Notes
   photograph is grey (`homes` in composite.js): parks, creeks and fields are dark
 - `lib/city.js`, `lib/city-worker.js` - Buildings, in full nearby and as a skyline further off.
   Windows are drawn by the shader, coated glass has its own kind in the normal's w (3.7)
+- `lib/roofs.js` - The map knows how high buildings are, and hardly anything else. So what they are is guessed from their
+  type and from how many parts somebody took the trouble to draw (`sortOf()`: churches, palaces, barns, or a monument
+  of bare stone), and from that and the customs of the place (`customs()`) come domes, spires, minarets, belfries and
+  cornices. Parts that nothing carries are let down to the ground (`carry()`), and outlines drawn around their own
+  parts are left out, or they'd hide them (`unwrapped()`, `duck()`). Heights of exactly 3 m mean that nobody knows
+- What everybody knows by its shape is built by hand: `lib/famous.js` lists it and says what an entry consists of,
+  `lib/landmarks.js` has it built by a worker once we come near and draws it. So far the pyramids of Giza
+  (`lib/monuments.js`), the Golden Gate and the Sydney Harbour Bridge (`lib/bridges.js`). Great buildings are hills in the
+  elevation data, which `lib/level.js` takes down. The film passes none of these
+- Traffic on such bridges, windows, stone and steelwork are drawn by `shaders/props.js`, by what a surface is made of
+  (`MADE` in builder.js). Under all bridges, these as well, there's still a strip of land instead of water
 - Harbours, found on the night map, have calmer water. Rivers and lakes are only fetched when
   exploring. No plants grow where a building stands: footprints are blanked out of the plants' map
 
@@ -221,8 +232,9 @@ Notes
   different about them is under "Touch" in style.css. An upright screen sees more (`view.opening`)
 - A phone may take the graphics card away from a page in the background. All that was on it is lost,
   so when it's given back the page reloads, and flying goes on where it was
-- `tools/render-film.mjs` - Renders the film to video offline: level 3, 16 moments blended into each
-  frame, the sun moving across its disc between them. About an hour
+- `tools/render-film.mjs` - Renders the film to video offline: level 3, several moments blended into each
+  frame, the sun moving across its disc between them. About an hour in 1080p, six in 4K. It works in pieces of 8 s and
+  goes on where it was stopped; `SHRINK` makes a smaller film of the same pieces
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
 - `tools/jumps.mjs` - Steps through the film looking for things that pop. Run it after any change
   to the sky or the terrain; it should list only flashes of the lighthouses
@@ -245,6 +257,9 @@ Notes
    edge, and 0 x NaN is still NaN. Set the value inside, differentiate outside
 10. **Try both graphics cards.** NVIDIA's compiler dropped a term of `dx + turn(dz)` in the wave
    spectrum and the sea lost its crests. It's written as one complex product now
+   (`flatpak run --env=__NV_PRIME_RENDER_OFFLOAD=1 --env=__GLX_VENDOR_LIBRARY_NAME=nvidia
+   --env=__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/x86_64-linux-gnu/GL/glvnd/egl_vendor.d/10_nvidia.json com.google.Chrome`
+   takes the NVIDIA card, without them it's the Radeon. There each page borrows 2 to 3 GB of ordinary memory)
 11. **Relief must be level on average.** Where one kind gives way to another, a difference between
    their averages becomes a step, drawn as a dark line
 12. **Never read back from the GPU**, or ask a program anything after the start: each such question
@@ -275,6 +290,8 @@ Notes
    needs only a ray. With Mesa `AMD_DEBUG=ps,stats` tells how many there are; else time it, old and new in turn
 21. **What outlives a thing mustn't hold on to it.** The capes' tiles are never dropped, but the street
    lights they use may be. Three sends a texture off again once it's been disposed of, and ours are empty by then
+22. **A fresh `THREE.Vector4()` is 0, 0, 0, 1.** Where w is how strongly something shines, that's not nothing: a
+   lighthouse once stood there black
 
 ## Locations
 - Cape Otway Lighthouse, Victoria: -38.856762, 143.511926. Three flashes every 18 s
