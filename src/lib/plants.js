@@ -14,10 +14,10 @@ const HIGHEST = 1.7;            // km above the ground they can be seen from
 const PATCHES = 64;             // squares along the side of a map, for skipping bare ground
 const REACH = [0.62, 0.75, 1, 1.5]; // how far they go on, at each level of detail
 
-// Finer bushes nearby, broad clumps beyond
+// Bushes, shrinking away far out: from there on the photograph looks just like them. (Broad clumps used to go on
+// from there, and one saw the border move over the woods with us)
 const RINGS = [
-  { cell: 0.0027, reach: [-1, 0, 0.27, 0.33], detail: [[0.017, 4], [0.055, 3], [0.14, 2], [1e9, 1]] },
-  { cell: 0.0085, reach: [0.25, 0.32, 1.4, 1.65], detail: [[0.5, 2], [1.0, 1], [1e9, 0]] },
+  { cell: 0.0027, reach: [-1, 0, 0.45, 0.80], detail: [[0.017, 4], [0.055, 3], [0.14, 2], [0.32, 1], [1e9, 0]] },
   { cell: 0.00062, reach: [-1, 0, 0.036, 0.050], grass: true },
   { cell: 0.0015, reach: [0.034, 0.048, 0.20, 0.26], grass: true },
 ];
@@ -124,7 +124,7 @@ function thicket(twigs, long) {
 function lump() {
   const out = shape();
   const sphere = ball(0);
-  heart(out, sphere, new THREE.Vector3(0, 0.34, 0), 0.86, 0.72, 0, 0.5);
+  heart(out, sphere, new THREE.Vector3(0, 0.34, 0), 0.86, 0.72, 0, -0.62); // it has no gaps with shade in them, so it's half as bright
   return out;
 }
 
@@ -159,7 +159,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   // ---- the map ----
   const grand = level > 2;
   const mapSize = grand ? MAP_SIZE * 2 : MAP_SIZE;
-  const most = grand ? 1200 : 512;  // blocks drawn at once: as many as can be in reach
+  const most = 1200;  // blocks drawn at once: as many as can be in reach
   const maps = MAP_REACH.map((usual) => {
     const reach = grand ? usual * 1.5 : usual;
     const t = gpu.target(mapSize, mapSize, { count: 2 });
@@ -267,7 +267,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
   // ---- plants ----
   const common = {
     uK: shared.uK, uGround: shared.uGround, uWaveShift: shared.uWaveShift, uTime: shared.uTime,
-    uFrame: shared.uFrame, uNoise: shared.uNoise, uExag: { value: 1 }, uHigh: { value: new THREE.Vector3() }, uScale: { value: 1 }, uHeath: { value: 0 },
+    uFrame: shared.uFrame, uNoise: shared.uNoise, uExag: { value: 1 }, uHigh: { value: new THREE.Vector3() }, uScale: { value: 1 }, uHeath: { value: 0 }, uClearance: { value: 0 },
     uMap0: { value: maps[0].target.textures[0] }, uMap1: { value: maps[1].target.textures[0] },
     uColor0: { value: maps[0].target.textures[1] }, uColor1: { value: maps[1].target.textures[1] },
     uMapView0: { value: maps[0].view }, uMapView1: { value: maps[1].view }, uMapFrom: { value: from },
@@ -312,19 +312,41 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
       geometry.instanceCount = 1;
       const corners = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4, false, BLOCK * BLOCK).setUsage(THREE.DynamicDrawUsage);
       geometry.setAttribute('aBlock', corners);
+      const spans = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4, false, BLOCK * BLOCK).setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('aSpan', spans);
       const mesh = new THREE.Mesh(geometry, outfits[ring][pass < 2 ? 'look' : 'shadow']);
       mesh.frustumCulled = mesh.visible = false;
       mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
       group.add(mesh);
-      crowd = { pass, mesh, corners, count: 0 };
+      crowd = { pass, mesh, corners, spans, count: 0 };
       crowds.set(key, crowd);
     }
     return crowd;
   }
   // All that there is, to have it ready in time
   domes.forEach((_, shape) => crowdOf(1, 0, shape));
-  tufts.forEach((_, shape) => crowdOf(1, 2, shape));
+  tufts.forEach((_, shape) => crowdOf(1, 1, shape));
   crowdOf(2, 0, 0);
+
+  /**
+   * Which shape bushes or grass have from how far off, as [shape, span]: see aSpan in shaders/plants.js.
+   * Where one takes over from another there are both
+   */
+  function shapesOf(ring, level) {
+    const shapeAt = (d) => (ring.grass ? (d < 0.03 ? 1 : 0)
+      // The coarsest have sprays too long to put right before the lens
+      : Math.min(ring.detail.find(([to]) => d < to * (grand ? 3.6 : scale))[1], Math.max(level + 1, d < 0.02 ? 2 : 1)));
+    const ends = ring.grass ? [0.03] : [0.02, ...ring.detail.slice(0, -1).map(([to]) => to * (grand ? 3.6 : scale))].sort((a, b) => a - b);
+    const shapes = [[shapeAt(0), [-2, -1, 1e8, 1e9]]];
+    for (const end of ends) {
+      const next = shapeAt(end * 1.0001);
+      if (next === shapes.at(-1)[0]) continue;
+      shapes.at(-1)[1].splice(2, 2, end, end * 1.15);
+      shapes.push([next, [end * 0.85, end, 1e8, 1e9]]);
+    }
+    return shapes;
+  }
+  const ALWAYS = [-2, -1, 1e8, 1e9];
 
   const pool = [];
   let blocks = [];      // those in reach, nearest first
@@ -345,6 +367,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
       const more = REACH[this.level] - scale;
       scale += frame.still || frame.offline ? more : THREE.MathUtils.clamp(more, -frame.dt * 0.15, frame.dt * 0.15);
       common.uScale.value = Math.min(scale, 1);
+      common.uClearance.value = clearance;
       if (group.visible) {
         survey(frame);
         common.uExag.value = exaggeration(altitude);
@@ -357,6 +380,7 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
         RINGS.forEach((ring, r) => {
           if (ring.grass && clearance > ring.reach[3] * scale) return;
           const side = ring.cell * BLOCK;
+          const shapes = shapesOf(ring, this.level);
           const reach = ring.reach.map((v) => (v > 0 ? v * scale : v));
           const far = reach[3];
           outfits[r].reach.fromArray(reach);
@@ -388,15 +412,22 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
                 n.dot(sphere.center) + constant > -wide * Math.hypot(n.x, n.z) - tall * Math.abs(n.y));
               if (!seen && (ring.grass || away > 0.16)) continue; // out of sight, bushes still cast shadows
               const eye = Math.hypot(Math.max(0, away - side * 0.7), clearance);
-              const block = pool[blocks.length] ??= { sphere: new THREE.Sphere(), corner: [] };
-              block.ring = r;
-              // The coarsest have sprays too long to put right before the lens
-              block.shape = ring.grass ? (eye < 0.03 ? 1 : 0) : Math.min(ring.detail.find(([d]) => eye < d * (grand ? 3.6 : scale))[1], Math.max(this.level + 1, eye < 0.02 ? 2 : 1));
-              block.corner = [bx, bz, i * BLOCK, j * BLOCK];
-              block.sphere.copy(sphere);
-              block.seen = seen;
-              block.away = away;
-              blocks.push(block);
+              const end = Math.hypot(away + side * 0.71, clearance);
+              let first = true;
+              for (const [shape, span] of shapes) {
+                if (end <= span[0] || eye >= span[3]) continue;
+                const block = pool[blocks.length] ??= { sphere: new THREE.Sphere(), corner: [] };
+                block.ring = r;
+                block.shape = shape;
+                block.span = span;
+                block.first = first; // one is enough for the shadow
+                first = false;
+                block.corner = [bx, bz, i * BLOCK, j * BLOCK];
+                block.sphere.copy(sphere);
+                block.seen = seen;
+                block.away = away;
+                blocks.push(block);
+              }
             }
           }
         });
@@ -407,17 +438,21 @@ export function createPlants(gpu, shared, terrain, city, level = 2) {
     /** Draw the blocks that pass a test. Passes: 0 and 1 to look at, 2 and 3 near and far shadows */
     sift(test, pass) {
       for (const crowd of crowds.values()) crowd.mesh.visible = false;
-      for (const { sphere: s, seen, ring, shape, corner, away } of blocks) {
-        if ((pass > 1 && RINGS[ring].grass) || !test(s, seen)) continue;
+      for (const { sphere: s, seen, ring, shape, span, first, corner, away } of blocks) {
+        if ((pass > 1 && (!first || RINGS[ring].grass || away > 0.5)) || !test(s, seen)) continue;
         const crowd = crowdOf(pass, ring, pass > 1 ? 0 : shape);
         if (!crowd.mesh.visible) { crowd.mesh.visible = true; crowd.count = 0; crowd.mesh.renderOrder = away; }
-        if (crowd.count < most) crowd.corners.array.set(corner, crowd.count++ * 4);
+        if (crowd.count >= most) continue;
+        crowd.corners.array.set(corner, crowd.count * 4);
+        crowd.spans.array.set(pass > 1 ? ALWAYS : span, crowd.count++ * 4);
       }
-      for (const { mesh, corners, count } of crowds.values()) {
+      for (const { mesh, corners, spans, count } of crowds.values()) {
         if (!mesh.visible) continue;
         mesh.geometry.instanceCount = count * BLOCK * BLOCK;
-        corners.addUpdateRange(0, count * 4);
-        corners.needsUpdate = true;
+        for (const what of [corners, spans]) {
+          what.addUpdateRange(0, count * 4);
+          what.needsUpdate = true;
+        }
       }
     },
   };

@@ -295,7 +295,61 @@ function buildAlbernaz() {
 }
 
 /** Both lighthouses, with their houses, walls and lights */
+/**
+ * What stands in the way of the lamps. For each, in so many directions round it and so many distances (km), how steeply
+ * one looks from the lamp to the highest land up to there: whatever lies lower is in shadow
+ */
+export const HILLS = { round: 512, far: 96, from: 0.01, to: 30 };
+const farAt = (j) => HILLS.from * (HILLS.to / HILLS.from) ** (j / (HILLS.far - 1));
+
+function createHills(shared) {
+  const { round, far } = HILLS;
+  const data = new Uint16Array(round * far * 2).fill(THREE.DataUtils.toHalfFloat(-1000));
+  const texture = new THREE.DataTexture(data, round, far * 2, THREE.RedFormat, THREE.HalfFloatType);
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.needsUpdate = true;
+  shared.uLampHills = { value: texture };
+  shared.uLampFrame = { value: SITES.map(() => new THREE.Matrix3()) };
+  const known = SITES.map(() => ({ heights: new Float32Array(round * far), next: 0, full: false, drawn: '' }));
+  const dir = new THREE.Vector3(), east = new THREE.Vector3(), south = new THREE.Vector3();
+  return {
+    /** i: which lamp, high: how high it is as drawn, tall: how much taller than life the land is */
+    update(i, { dir: middle, frame }, high, tall, { terrain, view, still, offline, time }) {
+      const hills = known[i], { heights } = hills;
+      east.setFromMatrixColumn(frame, 0);
+      south.setFromMatrixColumn(frame, 2);
+      // The land gets finer as we come closer, so go on asking, a few directions at a time
+      const many = !hills.full || still ? round : offline ? 64 : 3;
+      for (let n = 0; n < many; n++) {
+        const a = (2 * Math.PI * (hills.next + 0.5)) / round;
+        for (let j = 0; j < far; j++) {
+          const s = farAt(j) / R;
+          dir.copy(middle).multiplyScalar(Math.cos(s)).addScaledVector(east, Math.sin(s) * Math.sin(a)).addScaledVector(south, -Math.sin(s) * Math.cos(a));
+          heights[hills.next * far + j] = terrain.getHeight(dir, 0);
+        }
+        hills.next = (hills.next + 1) % round;
+      }
+      hills.full = true;
+      // Working it out takes a millisecond: not for nothing
+      const now = `${view.k} ${tall.toFixed(3)} ${many === round ? time : hills.next % 48 < 3}`;
+      if (now === hills.drawn) return;
+      hills.drawn = now;
+      for (let k = 0; k < round; k++) {
+        let most = -1000;
+        for (let j = 0; j < far; j++) {
+          const s = farAt(j);
+          most = Math.max(most, (lift(heights[k * far + j], tall) + view.k * s * s * 0.5 - high) / s);
+          data[(i * far + j) * round + k] = THREE.DataUtils.toHalfFloat(most);
+        }
+      }
+      texture.needsUpdate = true;
+    },
+  };
+}
+
 export function createLighthouses(shared) {
+  const hills = createHills(shared);
   const group = new THREE.Group();
   // For lighting: where the lamps are, how bright, and where their beams point
   shared.uLamp = { value: SITES.map(() => new THREE.Vector4(0, 0, 0, 0)) };
@@ -358,6 +412,9 @@ export function createLighthouses(shared) {
         const north = new THREE.Vector3(0, s.site.light.height, -100).applyMatrix4(s.mesh.matrixWorld);
         bend(north, view.k, north).sub(s.lamp).normalize();
         const east = new THREE.Vector3().crossVectors(north, up);
+        const which = SITES.indexOf(s.site);
+        shared.uLampFrame.value[which].set(east.x, up.x, -north.x, east.y, up.y, -north.y, east.z, up.z, -north.z);
+        if (night > 0 && range < 400) hills.update(which, s, base + s.site.light.height / 1000, exaggeration(altitude), frame);
         let glint = 0;
         beams.forEach((start, i) => {
           const a = 2 * Math.PI * ((time - start) / turn) + view.lamps[SITES.indexOf(s.site)];

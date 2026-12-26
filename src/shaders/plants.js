@@ -69,6 +69,8 @@ const plantChunk = /* glsl */ `
   uniform vec3 uHigh;             // seen from high up: how many are gone, how plain they are, how much grass is gone
   uniform float uScale;           // of distances: less at lower levels of detail
   uniform highp sampler3D uNoise;
+  uniform float uClearance;       // how high we are above the ground, km
+  in vec4 aSpan;                  // this shape grows in between the first two distances from us, and shrinks away between the others; km
   in vec4 aBlock;                 // corner of a block of plants, from the camera in ground axes, km; and its number
   ${growthChunk}
   ${toneChunk}
@@ -96,7 +98,11 @@ const plantChunk = /* glsl */ `
 #else
     keep *= 1.0 - uHigh.x;
 #endif
-    if (keep <= 0.0 || seed > keep) return false;
+    // Nothing comes or goes at once: it grows out of the ground, or shrinks into it. And one shape grows inside
+    // the last before that one goes
+    float eye = length(vec2(away, uClearance));
+    float grownUp = smoothstep(0.0, 1.0, (keep * 1.25 - seed) * 4.0) * smoothstep(aSpan.x, aSpan.y, eye) * (1.0 - smoothstep(aSpan.z, aSpan.w, eye));
+    if (keep <= 0.0 || grownUp <= 0.01) return false;
     if (distance(at, uClear.xy) < uClear.z) return false;
     vec2 uv0 = (at + uMapView0.xy) / uMapView0.z * 0.5 + 0.5;
     vec2 uv1 = (at + uMapView1.xy) / uMapView1.z * 0.5 + 0.5;
@@ -114,23 +120,26 @@ const plantChunk = /* glsl */ `
     // Grass, rank or grazed, where it's green or straw-coloured and not too steep
     vec2 world = vec2(id) * uCell;
     float rank = textureLod(uNoise, vec3(world, 0.03) / 0.062, 0.0).g * 0.6 + textureLod(uNoise, vec3(world, 0.01) / 0.019, 0.0).g * 0.5;
-    if (hash(id, 4) * 0.8 > grassChance(c, slant, rank)) return false;
+    // What the photograph says changes a little as finer ones arrive: a plant it's not sure of is a small one
+    grownUp *= smoothstep(-0.02, 0.10, grassChance(c, slant, rank) - hash(id, 4) * 0.8);
+    if (grownUp <= 0.01) return false;
     float grown = (0.5 + 0.8 * hash(id, 5)) * mix(0.6, 1.35, smoothstep(0.35, 0.85, rank));
     float near = 1.0 - smoothstep(0.034, 0.048, away);
-    size = vec3(vec2(mix(0.62, 0.40, near), mix(0.46, 0.34, near)) * grown, 0.0).xyx;
+    size = vec3(vec2(mix(0.62, 0.40, near), mix(0.46, 0.34, near)) * grown * grownUp, 0.0).xyx;
     foot = vec3(at, lift((ground.r - 0.03) * 0.001));
     float dry = hash(id, 7);
     color = c * mix(vec3(0.66, 0.78, 0.56), vec3(1.25, 1.10, 0.74), dry * dry * (1.0 - smoothstep(0.40, 0.75, rank))) * (0.75 + 0.5 * hash(id, 9));
     color = mix(color, c * 0.72, smoothstep(0.10, 0.24, away));
     return true;
 #endif
-    if (hash(id, 4) > bushChance(c, slant)) return false;
+    grownUp *= smoothstep(-0.02, 0.10, bushChance(c, slant) - hash(id, 4));
+    if (grownUp <= 0.01) return false;
     vec2 wave = sin(onMap(at) * vec2(21.0, 17.0));
     float big = hash(id, 5);
     big = 0.55 + 0.75 * big * big;
     float wide = uCell * 1000.0 * big * 1.05;
     float tall = mix(2.0, 3.6, 0.5 + 0.5 * wave.x * wave.y) * (0.7 + 0.5 * big) * (1.0 - 0.45 * smoothstep(0.2, 0.8, slant));
-    size = vec3(wide, max(tall, wide * 0.66), wide * (0.8 + 0.4 * hash(id, 6)));
+    size = vec3(wide, max(tall, wide * 0.66), wide * (0.8 + 0.4 * hash(id, 6))) * grownUp;
     foot = vec3(at, lift((ground.r - 0.25 - slant * wide * 0.1) * 0.001));
     // The photograph has the canopy's own shade in it; leaves are lighter
     vec3 tint = mix(vec3(0.062, 0.100, 0.034), vec3(0.128, 0.138, 0.058), hash(id, 7));
@@ -140,7 +149,7 @@ const plantChunk = /* glsl */ `
     leaf *= mix(1.7, 0.085 / max(lightOf(leaf), 0.02), 0.5) * mix(vec3(1.22, 1.04, 0.82), vec3(0.80, 0.94, 0.98), hash(id, 7));
     color = mix(leaf * (0.62 + 0.66 * hash(id, 9)), color, uHeath);
     // Further off, melt into the photograph
-    color = mix(color, natural(c) * 1.55, max(smoothstep(0.25, 1.0, away / uScale) * 0.92, uHigh.y));
+    color = mix(color, natural(c) * 1.55, max(smoothstep(0.15, 0.60, away / uScale) * 0.92, uHigh.y));
     return true;
   }
 

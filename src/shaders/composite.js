@@ -1,6 +1,7 @@
 import { worldChunk, skyChunk, toneChunk } from './world.js';
 import { viewChunk, cloudDensityChunk, neverChunk } from './passes.js';
 import { wavesChunk } from './sea.js';
+import { HILLS } from '../lib/lighthouses.js';
 
 /**
  * Light everything: ground, sea, cities, weather, air, stars.
@@ -44,6 +45,8 @@ export const compositeFragment = /* glsl */ `
   uniform vec4 uLamp[2];              // lanterns, in the bent world; w: whether lit
   uniform float uLampGlint[2];        // how squarely a beam points at us
   uniform float uLampStar[2];         // and what's left of it between beams, from far away
+  uniform sampler2D uLampHills;       // how steeply the land rises towards each lamp's light: see lib/lighthouses.js
+  uniform mat3 uLampFrame[2];         // east, up and south at the lanterns
   uniform vec4 uBeam[7];              // directions; three from the first lamp, four from the second
   uniform vec4 uShip[5];              // from the camera on the ground's own map, km; heading
   uniform vec2 uShipSize[5];          // length km, speed km/s
@@ -330,6 +333,14 @@ export const compositeFragment = /* glsl */ `
   const float BEAM_WIDTH = 0.0135;      // radians
   const float LENS = 0.0010;            // km
 
+  // Does a lamp's light get there, or are there hills in the way? v: from the lamp, soft: how wide the edge is, as a slope
+  float lampSees(int i, vec3 v, float soft) {
+    vec3 q = v * uLampFrame[i];
+    float s = max(length(q.xz), 1e-4);
+    vec2 at = vec2(atan(q.x, -q.z) / 6.2831853, (float(i) * ${HILLS.far}.0 + 0.5 + clamp(log(s * 0.9 / ${HILLS.from}) / ${Math.log(HILLS.to / HILLS.from).toFixed(5)}, 0.0, 1.0) * ${HILLS.far - 1}.0) / ${HILLS.far * 2}.0);
+    return max(smoothstep(-soft, soft, q.y / s - textureLod(uLampHills, at, 0.0).r), 1.0 - smoothstep(${HILLS.from}, ${HILLS.from * 2}, s));
+  }
+
   // Light falling on a surface
   vec3 lampLight(vec3 p, vec3 n) {
     vec3 sum = vec3(0.0);
@@ -340,7 +351,10 @@ export const compositeFragment = /* glsl */ `
       float s = dot(v, b.xyz);
       if (s <= 0.0) continue;
       float r = s * BEAM_WIDTH + LENS, m2 = dot(v, v) - s * s;
-      sum += LAMP * b.w * 1.6e-3 / (r * r + 2e-5) * exp(-m2 / (r * r)) * exp(-s / 30.0) * (0.15 + 0.85 * max(-dot(n, b.xyz), 0.0));
+      float within = exp(-m2 / (r * r));
+      if (within < 1e-4) continue;
+      within *= lampSees(i < 3 ? 0 : 1, v, 0.002 + 0.0006 / s);
+      sum += LAMP * b.w * 1.6e-3 / (r * r + 2e-5) * within * exp(-s / 30.0) * (0.15 + 0.85 * max(-dot(n, b.xyz), 0.0));
     }
     for (int i = 0; i < 2 * uOne; i++) {
       // Spill, below and around the lantern
@@ -401,6 +415,8 @@ export const compositeFragment = /* glsl */ `
       vec2 cut = clamp((span - tc) * sn / r * 1.2, -8.0, 8.0);
       float part = 0.5 * (tanh(cut.y) - tanh(cut.x));
       vec3 at = o + rd * t;
+      part *= lampSees(i < 3 ? 0 : 1, at, BEAM_WIDTH);
+      if (part <= 0.0) continue;
       // The flatter we look into the beam the longer is our way through it, and
       // near its vanishing point we see only the average of the mist
       float spans = log2(max(r * 0.7 / max(sn, 1e-3) * 366.0, 1.0));

@@ -408,7 +408,7 @@ export function createPipeline(renderer, maps, level = 2) {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(m4.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const frame = {
-      view, k, frustum, camera, time, dt, star, offline, thrifty, index: frameIndex, clearance, groundHeight, altitude: view.altitude,
+      view, k, frustum, camera, time, dt, star, offline, thrifty, index: frameIndex, clearance, groundHeight, altitude: view.altitude, terrain,
       matrix: earthToLocal, still: cut || !previous,
       sunLocal: view.sun.clone().applyMatrix4(m4.copy(rotation).transpose()),
       forward: new THREE.Vector3(0, 0, -1).applyQuaternion(quat),

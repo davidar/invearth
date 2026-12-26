@@ -204,9 +204,12 @@ Notes
   change and the music stays right. At the end the world loses its light (`dusk`) and the lamps keep theirs:
   Cape Otway goes out last. `lib/view.js` - Camera state
 - `lib/lighthouses.js`, `lib/builder.js` - Towers, cottages, fences, walls, and their beams.
+  Hills stand in the way of the light: a table says how steeply they rise round each lamp (`createHills()`, `lampSees()`).
   `lib/plants.js` - Bushes and grass, twigs with leaves on them, instanced where the photograph is
   green; blocks that look alike are drawn all at once, and those on bare ground or out of sight
-  skipped: tile workers mark where anything could grow, and how high that is (`plots`). Their maps say
+  skipped: tile workers mark where anything could grow, and how high that is (`plots`). Plants grow and shrink with
+  distance, and one shape grows inside the last before that one goes (`aSpan`): nothing may come or go at once. All
+  shapes, and the bare photograph they end in, must look alike from afar, or one sees the border move along with us. Their maps say
   how the ground climbs, and foliage hangs down to it all round.
   Heights on the plants' maps count from the ground below us (`uMapFrom`): half floats are too coarse
   for metres a mile up.
