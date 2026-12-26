@@ -120,6 +120,8 @@ Notes
 - In the dark, going somewhere, all there will be is asked for at once (`foresee()`), and what blurs the picture
   most comes first. What arrives before the tile it's part of waits for that. By night the street lights of
   tiles two steps up come before anything else (`firstLit`): they serve sixteen each, and look nearly as good
+  In flight as well they jump the queue wherever there are none yet, or only some far too coarse. To see what slow downloads
+  do to a scene, hold back each request by a quarter of a second: on a fast line nothing shows
 - What a tile melts out of are its parent's own heights (`inherit()`): each zoom is measured afresh, and in
   steep country they're tens of metres apart
 - The finest tile there is counts as sharp however near it is (`isSharp()`), or close to the ground one would

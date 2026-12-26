@@ -278,10 +278,10 @@ export const terrainFragment = /* glsl */ `
     if (uLit.x + uLit.y > 0.0) {
       // From afar towns are drawn brighter than life; maps of whole roads already are
       float gain = mix(1.0, 4.6, smoothstep(0.0005, 0.007, px));
-      vec2 lamps = texture(uStreets, uStreetWindow.xy + vUv * uStreetWindow.z).rg * (uLit.z < 0.0 ? 0.2 : mix(1.0, gain, uLit.z));
+      vec2 lamps = texture(uStreets, uStreetWindow.xy + vUv * uStreetWindow.z).rg * (uLit.z < 0.0 ? -uLit.z : mix(1.0, gain, uLit.z));
       float on = uLit.x;
       if (uLit.y > 0.5) {
-        lamps = mix(texture(uParentStreets, uParentStreetWindow.xy + vUv * uParentStreetWindow.z).rg * (uLit.w < 0.0 ? 0.2 : mix(1.0, gain, uLit.w)), lamps, min(on, vFine));
+        lamps = mix(texture(uParentStreets, uParentStreetWindow.xy + vUv * uParentStreetWindow.z).rg * (uLit.w < 0.0 ? -uLit.w : mix(1.0, gain, uLit.w)), lamps, min(on, vFine));
         on = 1.0;
       }
       if (hash1(dot(gl_FragCoord.xy, vec2(0.7548777, 0.5698403)) + uLit.x) < on) {

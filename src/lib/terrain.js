@@ -264,13 +264,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     firstLit = [];
     if (!sun) return;
     const wanted = new Set();
-    const want = (from, order, first) => {
+    const want = (from, order, first, urgent = first) => {
       if (from.z < STREET_ZOOM[0] || wanted.has(from) || !hasLand(from)) return;
       wanted.add(from);
       if (first) firstLit.push(from);
       if (from.lampState) return;
       if (performance.now() < (from.lampsAfter ?? 0)) { waiting ||= from.failures < PATIENCE; return; }
-      dark.push({ tile: from, order, first });
+      dark.push({ tile: from, order, urgent });
     };
     const lit = [...leaves].filter((tile) => tile.z >= STREET_ZOOM[0] && tile.dir.dot(sun) <= DUSK);
     // Those of a tile two steps up serve sixteen at once, and look nearly as good. In a hurry they're the first to come
@@ -279,6 +279,13 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
         const own = lampTile(tile);
         if (tile.seen) want(own.z - 2 >= STREET_ZOOM[0] ? own.parent.parent : own, tile.nearest - 1e5, true);
       }
+    }
+    // Where there are none yet, or only some far too coarse, they don't wait for the ground either: half a town would be dark,
+    // with straight edges
+    for (const tile of lit) {
+      const own = lampTile(tile);
+      if (litTile(tile)?.z >= own.z - 2) continue;
+      want(own.z - 2 >= STREET_ZOOM[0] ? own.parent.parent : own, tile.nearest - (tile.inView ? 9e4 : 8e4), false, true);
     }
     // Its own, and then those it melts into its parent with
     for (const tile of lit) {
@@ -296,7 +303,7 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
   }
 
   function pump() {
-    while (jobs.size < MAX_REQUESTS && dark.length && (!queue.length || dark[0].first)) {
+    while (jobs.size < MAX_REQUESTS && dark.length && (!queue.length || dark[0].urgent)) {
       const { tile } = dark.shift();
       const id = nextJob++;
       tile.lampState = 'loading';
@@ -396,8 +403,9 @@ export function createTerrain({ renderer, anisotropy = 8, detail = 1, slack = 0,
     const own = tile.z < STREET_ZOOM[0] ? null : litTile(tile);
     const wants = Math.min(tile.z, STREET_ZOOM[1]);
     const before = own?.z === wants ? litTile(own.parent) : null;
-    // 1: every lamp apart, 0: whole roads, -1: only a blur, until better comes
-    const kind = (from) => (!from ? 0 : from.z < wants - 2 ? -1 : from.z >= LAMP_ZOOM ? 1 : 0);
+    // 1: every lamp apart, 0: whole roads, below: only a blur until better comes, and how bright. Not dark at once, or
+    // a block of town goes out when its ground gets sharper
+    const kind = (from) => (!from ? 0 : from.z < wants - 2 ? -Math.max(0.2, 0.68 ** (wants - 2 - from.z)) : from.z >= LAMP_ZOOM ? 1 : 0);
     u.uLit.value.set(!own ? 0 : still ? 1 : THREE.MathUtils.clamp((clock - own.lampsAt) / 0.8, 0, 1), before ? 1 : 0, kind(own), kind(before));
     // The capes are kept for good, but whose lights they had may have been dropped: three would send those off again, and they're empty
     u.uStreets.value = own?.lamps ?? lightless;
