@@ -53,13 +53,15 @@ export async function loadHeights(url) {
  * In some countries the heights were blown up from coarser ones, each of which is
  * now a small plateau, with a step up to the next: whole mountain ranges in terraces.
  * Averaged over just as far as a plateau is wide, they're slopes again. At the tile's
- * edge nothing moves, or it wouldn't fit its neighbour any more. `step` leads from
+ * edge nothing moves, or it wouldn't fit its neighbour any more. Nor does the sea: a small island all by
+ * itself has a beat as well, and would be spread over the water around it. `step` leads from
  * one cell to the next, `line` to the next row of them
  */
 function iron(heights, step, line) {
   const wide = plateaus(heights, step, line);
   if (!wide) return;
   const last = DEM - 1;
+  const before = heights.slice();
   // Once for the slopes, and once more to take the edge off where they meet
   for (const width of [wide, wide * 0.7]) {
     const whole = Math.floor(width / 2 - 0.5);  // so many cells on either side, and a part of the next
@@ -82,6 +84,7 @@ function iron(heights, step, line) {
       }
     }
   }
+  for (let k = 0; k < before.length; k++) if (before[k] <= 0.5) heights[k] = before[k];
 }
 
 /** How many cells wide the plateaus are, or 0 if there are none: what does the climb from one cell to the next repeat after? */
