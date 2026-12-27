@@ -1,12 +1,12 @@
 # Inverted Earth
 
-[![A lighthouse at daybreak. There is no sky above it but the other side of the world.](public/preview.jpg)](demo.mp4)
+[![A lighthouse at daybreak. There is no sky above it but the other side of the world.](public/preview.jpg)](https://youtu.be/72hbyHpQbf8)
 
 One unbroken shot, from a lighthouse in Australia to another in the Azores, through the middle of an Earth turned inside out.
 
 You come down from space to Cape Otway. The horizon lifts, the whole planet curls up and closes overhead, and straight up, where it is still yesterday, someone has left a light on. Then you go there.
 
-[Watch the film](demo.mp4) (4 minutes, best with sound), or [open it in your browser](https://davidar.github.io/invearth/) and fly anywhere.
+[Watch the film](https://youtu.be/72hbyHpQbf8) (4 minutes, in 4K, best with sound), or [open it in your browser](https://davidar.github.io/invearth/) and fly anywhere.
 
 ## What's in it
 
@@ -41,7 +41,7 @@ On a touch screen, drag to look around, fly with the pad, and pinch to go up or 
 
 It needs WebGL2. Detail and resolution adjust themselves to your graphics; `?level=0` to `2` and `?scale=1` pin them.
 
-`demo.mp4` is the same film with more detail than can be drawn in real time, made with `tools/render-film.mjs`.
+The video is the same film with more detail than can be drawn in real time, made with `tools/render-film.mjs`.
 
 ## Run Locally
 
