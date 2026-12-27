@@ -1,5 +1,5 @@
 /**
- * The film for a telephone: upright, one shot of 35 seconds, with a way (src/lib/short.js) and a score
+ * The film for a telephone: upright, one shot of 46 seconds, with a way (src/lib/short.js) and a score
  * (tools/score/short.mjs) of its own. This draws it, writes the words, and puts it all together.
  *
  *   (a server and a headless Chrome, as for tools/render-film.mjs)
@@ -21,16 +21,17 @@ const { LEVEL = '3', MOMENTS = '12', MBPS = '16', CDP = 'http://localhost:9333' 
 const [width, height] = size.split('x').map(Number);
 const FPS = 30;
 
-const LENGTH = 35.3;
+const LENGTH = 46;
 
 // YouTube's own buttons and words cover the lowest quarter and the right edge, so ours are high up
 const WORDS = [
-  [0, 3.6, 'What if the Earth<br>curved <i>up</i> instead?'],
-  [5.1, 8.3, 'That’s South America.'],
-  [10.9, 13.9, 'So fly straight up…', 'clouded'],
-  [18.4, 21.6, '…and you come down<br>in Paris.', 'clouded'],
-  [28.6, 31.9, 'Look up. That’s<br>where you started.', 'clouded'],
-  [32.3, 35.3, '<b>Inverted Earth</b><small>Imagery © Mapbox, © OpenStreetMap, © Maxar<br>Planet maps by Solar System Scope, CC BY 4.0</small>', 'title'],
+  [0, 4, 'What if the Earth<br>curved <i>up</i> instead?'],
+  [6.4, 9.8, 'That’s South America.'],
+  [13.7, 16.7, 'So fly straight up…', 'clouded'],
+  [21.1, 24.5, '…and you come down<br>in Paris.', 'clouded'],
+  [29.8, 33.6, 'Those aren’t stars.<br>They’re cities.'],
+  [38.6, 42.3, 'And up there is<br>where you started.', 'clouded low'],
+  [42.9, 46, '<b>Inverted Earth</b><small>Imagery © Mapbox, © OpenStreetMap, © Maxar<br>Planet maps by Solar System Scope, CC BY 4.0</small>', 'title'],
 ];
 
 const run = (command, args, env = {}) => {
@@ -55,7 +56,7 @@ for (const [i, [, , html, kind = '']] of WORDS.entries()) {
   await page.setContent(`<style>
     @font-face { font-family: film; src: url(data:font/woff2;base64,${font}); }
     body { margin: 0; font: ${width * 0.074}px/1.22 film, serif; color: #f4efe6; text-align: center; text-shadow: 0 0 .08em #000c, 0 0 .3em #000c, 0 0 .8em #000a; }
-    p { position: absolute; left: 0; right: 0; top: ${kind === 'title' ? 46 : 14}%; margin: 0; }
+    p { position: absolute; left: 0; right: 0; top: ${kind === 'title' ? 46 : kind.includes('low') ? 39 : 14}%; margin: 0; }
     p.clouded::before { content: ''; position: absolute; z-index: -1; inset: -1.1em 0; background: radial-gradient(closest-side, #000a, #0008 45%, #0000); } /* clouds are as white as the words */
     i { font-style: italic; } b { font-weight: normal; font-size: 1.65em; white-space: nowrap; }
     small { display: block; margin-top: 2.2em; font: .3em/1.6 system-ui, sans-serif; opacity: .7; }

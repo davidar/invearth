@@ -252,7 +252,7 @@ Notes
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, several moments blended into each
   frame, the sun moving across its disc between them. About an hour in 1080p, four in 4K. It works in pieces of 8 s and
   goes on where it was stopped; `SHRINK` makes a smaller film of the same pieces
-- `lib/short.js` - A film for telephones, upright and 35 s long: one shot with a way of its own, from Cape Otway straight up
+- `lib/short.js` - A film for telephones, upright and 46 s long: one shot with a way of its own, from Cape Otway straight up
   to Paris. The page shows it with `?short`, `PAGE='&short'` makes the tools draw it (`still.mjs`, `render-film.mjs`), and its score is
   `tools/score/short.mjs`. `tools/short.mjs` makes the video, words and all, and `tools/motion.mjs` finds jolts in how the camera moves.
   It was first cut together from the film's own shots, and that didn't work: they're paced for four minutes
