@@ -8,11 +8,11 @@
 //   'name={"lat":46,"lon":7.7,"above":0.5,"heading":240,"pitch":-10,"sun":[10,-60],"bend":1}'
 //
 // Environment: CDP (http://localhost:9333), URL (http://localhost:5199/), and PLAYWRIGHT, a
-// node_modules folder that has playwright-core, if this project's doesn't.
+// node_modules folder that has playwright-core, if this project's doesn't. PAGE='&short' for the short film.
 import { createRequire } from 'module';
 import { writeFileSync } from 'fs';
 
-const { CDP = 'http://localhost:9333', URL: page_ = 'http://localhost:5199/', PLAYWRIGHT = import.meta.url } = process.env;
+const { CDP = 'http://localhost:9333', URL: page_ = 'http://localhost:5199/', PLAYWRIGHT = import.meta.url, PAGE = '' } = process.env;
 const { chromium } = createRequire(PLAYWRIGHT)('playwright-core');
 const [,, out, size = '1920x1080', ...wanted] = process.argv;
 if (!wanted.length) {
@@ -24,7 +24,7 @@ const [width, height] = size.split('x').map(Number);
 const browser = await chromium.connectOverCDP(CDP);
 const page = await browser.newPage({ viewport: { width, height } });
 page.on('pageerror', (e) => console.error('Page error:', e.message));
-await page.goto(`${page_}?manual&scale=1`);
+await page.goto(`${page_}?manual&scale=1${PAGE}`);
 await page.waitForFunction(() => window.invearth, null, { timeout: 30000 });
 
 for (const what of wanted) {

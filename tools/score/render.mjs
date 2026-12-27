@@ -4,14 +4,15 @@
  *   node tools/score/render.mjs <out-dir> [part,part...]     the film's score, and any parts alone
  *   node tools/score/render.mjs <out-dir> --loops            what plays while exploring
  *
- * LEVELS=10,20,30 prints how loud each part is at those times.
+ * PIECE=./short.mjs plays the short film's instead. LEVELS=10,20,30 prints how loud each part is at those times.
  * tools/score/publish.sh encodes the results into public/audio.
  */
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 import { writeFileSync, mkdirSync } from 'fs';
 import { RATE, Stem, biquad, clamp, convolve, db, space } from './dsp.mjs';
-import parts, { LENGTH, MIX, inside } from './piece.mjs';
 import loops, { LOOP_ROOM, OVERLAP } from './loops.mjs';
+
+const { default: parts, LENGTH, MIX, inside } = await import(process.env.PIECE ?? './piece.mjs');
 
 const TAIL = LENGTH;
 const HANDS = 5;      // workers to a room

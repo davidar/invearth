@@ -1,9 +1,9 @@
 /**
- * An upright cut of the film, under a minute, for telephones. Not cropped: drawn anew for a tall picture. Four
- * shots, cut to the score, with words of their own.
+ * The film for a telephone: upright, one shot of 35 seconds, with a way (src/lib/short.js) and a score
+ * (tools/score/short.mjs) of its own. This draws it, writes the words, and puts it all together.
  *
  *   (a server and a headless Chrome, as for tools/render-film.mjs)
- *   node tools/score/render.mjs render/short
+ *   PIECE=./short.mjs node tools/score/render.mjs render/short
  *   node tools/short.mjs render/short short.mp4 [1080x1920]
  *
  * LEVEL, MOMENTS and WORKERS are those of render-film.mjs, which draws the shots; LEVEL=2 MOMENTS=2 at 540x960 is a
@@ -21,17 +21,16 @@ const { LEVEL = '3', MOMENTS = '12', MBPS = '16', CDP = 'http://localhost:9333' 
 const [width, height] = size.split('x').map(Number);
 const FPS = 30;
 
-// Times in the film, in seconds. They start just ahead of a chord, but for the second, which waits for one
-const SHOTS = [[236.1, 240.1], [52.9, 76.9], [170.1, 176.8], [240.1, 253]];
-// Times in the cut. YouTube's own buttons and words cover the lowest quarter and the right edge, so ours are high up
+const LENGTH = 35.3;
+
+// YouTube's own buttons and words cover the lowest quarter and the right edge, so ours are high up
 const WORDS = [
-  [0, 3.8, 'What if the Earth<br>curved <i>up</i> instead?', 'clouded'],
-  [4.6, 8.6, 'The horizon<br>would start to rise.'],
-  [13.6, 17.8, 'That’s South America.'],
-  [23.6, 27.7, 'And there would be<br>no sky. Only Earth.', 'clouded'],
-  [28.4, 34.3, 'By night, the stars<br>would be cities.'],
-  [35.4, 39.8, 'And straight up,<br>it is already tomorrow.', 'clouded'],
-  [43.1, 47.6, '<b>Inverted Earth</b><small>Imagery © Mapbox, © OpenStreetMap, © Maxar<br>Planet maps by Solar System Scope, CC BY 4.0</small>', 'title'],
+  [0, 3.6, 'What if the Earth<br>curved <i>up</i> instead?'],
+  [5.1, 8.3, 'That’s South America.'],
+  [10.9, 13.9, 'So fly straight up…', 'clouded'],
+  [18.4, 21.6, '…and you come down<br>in Paris.', 'clouded'],
+  [28.6, 31.9, 'Look up. That’s<br>where you started.', 'clouded'],
+  [32.3, 35.3, '<b>Inverted Earth</b><small>Imagery © Mapbox, © OpenStreetMap, © Maxar<br>Planet maps by Solar System Scope, CC BY 4.0</small>', 'title'],
 ];
 
 const run = (command, args, env = {}) => {
@@ -42,13 +41,8 @@ const run = (command, args, env = {}) => {
 const ffmpeg = (...args) => run('ffmpeg', ['-hide_banner', '-nostats', '-y', ...args]);
 
 // The pictures
-const lists = SHOTS.map(([from, to]) => {
-  const folder = path.join(work, `${size}-level${LEVEL}-${MOMENTS}-from-${from}`);
-  const shot = path.join(folder, 'shot.mp4'); // comes last: once it's there, all is drawn
-  if (!existsSync(shot)) run('node', [new URL('render-film.mjs', import.meta.url).pathname, folder, shot, size, String(FPS)],
-    { FROM: String(from), TO: String(to), LEVEL, MOMENTS, WORDS: 'none', MBPS });
-  return path.join(folder, 'film.txt');
-});
+const folder = path.join(work, `${size}-level${LEVEL}-${MOMENTS}`), shot = path.join(folder, 'shot.mp4'); // comes last: once it's there, all is drawn
+if (!existsSync(shot)) run('node', [new URL('render-film.mjs', import.meta.url).pathname, folder, shot, size, String(FPS)], { LEVEL, MOMENTS, WORDS: 'none', PAGE: '&short', MBPS });
 
 // The words, each a transparent picture
 const { chromium } = createRequire(process.env.PLAYWRIGHT ?? import.meta.url)('playwright-core');
@@ -61,7 +55,7 @@ for (const [i, [, , html, kind = '']] of WORDS.entries()) {
   await page.setContent(`<style>
     @font-face { font-family: film; src: url(data:font/woff2;base64,${font}); }
     body { margin: 0; font: ${width * 0.074}px/1.22 film, serif; color: #f4efe6; text-align: center; text-shadow: 0 0 .08em #000c, 0 0 .3em #000c, 0 0 .8em #000a; }
-    p { position: absolute; left: 0; right: 0; top: ${kind === 'title' ? 37 : 14}%; margin: 0; }
+    p { position: absolute; left: 0; right: 0; top: ${kind === 'title' ? 46 : 14}%; margin: 0; }
     p.clouded::before { content: ''; position: absolute; z-index: -1; inset: -1.1em 0; background: radial-gradient(closest-side, #000a, #0008 45%, #0000); } /* clouds are as white as the words */
     i { font-style: italic; } b { font-weight: normal; font-size: 1.65em; white-space: nowrap; }
     small { display: block; margin-top: 2.2em; font: .3em/1.6 system-ui, sans-serif; opacity: .7; }
@@ -72,33 +66,21 @@ for (const [i, [, , html, kind = '']] of WORDS.entries()) {
 }
 await page.close();
 
-// The sound: each shot has its own stretch of the score, and rings on a little into the next
-const length = SHOTS.reduce((sum, [from, to]) => sum + to - from, 0);
+// The sound, as loud as YouTube plays things, peaks held below what coding would clip
 const score = path.join(work, 'score.wav'), sound = path.join(work, 'sound.wav');
-let at = 0;
-const parts = SHOTS.map(([from, to], i) => {
-  const last = i === SHOTS.length - 1, early = i ? 0.06 : 0, ring = last ? 0 : 0.7, long = to - from;
-  const part = `[0:a]atrim=${from - early}:${to + ring},asetpts=PTS-STARTPTS,afade=t=in:d=0.06,`
-    + `afade=t=out:st=${long + early - (last ? 1.6 : 0)}:d=${last ? 1.6 : ring},adelay=${Math.round((at - early) * 1000)}:all=1[s${i}]`;
-  at += long;
-  return part;
-});
-const mix = `${parts.join(';')};${SHOTS.map((_, i) => `[s${i}]`).join('')}amix=${SHOTS.length}:normalize=0,atrim=0:${length}`;
-// As loud as YouTube plays things, peaks held below what coding would clip
-const heard = ffmpeg('-i', score, '-filter_complex', `${mix},ebur128`, '-f', 'null', '-');
+const heard = ffmpeg('-i', score, '-af', 'ebur128', '-f', 'null', '-');
 const gain = -14 - Number(heard.match(/I:\s+(-[\d.]+) LUFS(?![\s\S]*I:\s)/)[1]);
-ffmpeg('-i', score, '-filter_complex', `${mix},volume=${gain}dB,aresample=192000,alimiter=limit=0.84:level=0:attack=4:release=120,aresample=48000`, sound);
+ffmpeg('-i', score, '-af', `volume=${gain}dB,aresample=192000,alimiter=limit=0.84:level=0:attack=4:release=120,aresample=48000`, sound);
 
 // All together
-const n = SHOTS.length;
-const words = WORDS.map(([from, to], i) => `[${n + i}:v]format=rgba,${from ? `fade=t=in:st=${from}:d=0.4:alpha=1,` : ''}fade=t=out:st=${to - 0.4}:d=0.4:alpha=1,`
-  + `scale=out_color_matrix=bt709:out_range=tv,format=yuva444p[w${i}];[v${i}][w${i}]overlay=format=yuv444:enable='between(t,${from},${to})'[v${i + 1}]`);
-ffmpeg(...lists.flatMap((list) => ['-f', 'concat', '-safe', '0', '-i', list]),
-  ...cards.flatMap((card) => ['-loop', '1', '-framerate', String(FPS), '-t', String(length), '-i', card]), '-i', sound,
-  '-filter_complex', `${lists.map((_, i) => `[${i}:v]`).join('')}concat=n=${n}:v=1:a=0[v0];${words.join(';')}`,
-  '-map', `[v${WORDS.length}]`, '-map', `${n + WORDS.length}:a`, '-t', String(length), '-r', String(FPS),
+const words = WORDS.map(([from, to], i) => `[${1 + i}:v]format=rgba,${from ? `fade=t=in:st=${from}:d=0.4:alpha=1,` : ''}fade=t=out:st=${to - 0.4}:d=0.4:alpha=1,`
+  + `scale=out_color_matrix=bt709:out_range=tv,format=yuva444p[w${i}];[${i ? `v${i}` : '0:v'}][w${i}]overlay=format=yuv444:enable='between(t,${from},${to})'[v${i + 1}]`);
+ffmpeg('-f', 'concat', '-safe', '0', '-i', path.join(folder, 'film.txt'),
+  ...cards.flatMap((card) => ['-loop', '1', '-framerate', String(FPS), '-t', String(LENGTH), '-i', card]), '-i', sound,
+  '-filter_complex', words.join(';'),
+  '-map', `[v${WORDS.length}]`, '-map', `${1 + WORDS.length}:a`, '-t', String(LENGTH), '-r', String(FPS),
   '-c:v', 'libx264', '-threads', '8', '-preset', 'slow', '-crf', '15', '-maxrate', `${MBPS * 2}M`, '-bufsize', `${MBPS * 4}M`, '-profile:v', 'high', '-pix_fmt', 'yuv420p',
   '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
   '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', out);
-console.log(`${out} is ready: ${length.toFixed(1)} s, sound raised by ${gain.toFixed(1)} dB`);
+console.log(`${out} is ready: ${LENGTH} s, sound raised by ${gain.toFixed(1)} dB`);
 process.exit(0);

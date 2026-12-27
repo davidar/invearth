@@ -10,7 +10,8 @@ import { createBirds } from './lib/birds.js';
 import { createCity } from './lib/city.js';
 import { createLandmarks } from './lib/landmarks.js';
 import { createControls } from './lib/controls.js';
-import { sampleFilm, isParis, AHEAD, DURATION, END, CAPTIONS } from './lib/film.js';
+import * as long from './lib/film.js';
+import * as short from './lib/short.js';
 import { PLACES } from './lib/places.js';
 import { nameOf } from './lib/gazetteer.js';
 import { createScore } from './lib/score.js';
@@ -21,7 +22,8 @@ const { clamp, smoothstep, lerp } = THREE.MathUtils;
 const canvas = $('view');
 const body = document.body;
 const params = new URLSearchParams(location.search);
-const FILM_CLOCK = 600; // what it says when the film starts, so that every showing is the same
+// Which film. CLOCK is what the time is when it starts, so that every showing is the same
+const { sampleFilm, isParis, AHEAD, DURATION, END, CAPTIONS, CLOCK } = params.has('short') ? short : long;
 
 const view = new View();
 let mode = 'intro';    // intro | film | explore
@@ -411,7 +413,7 @@ async function init() {
         const gap = offline || score.time === null ? 0 : score.time - filmTime;
         filmTime += Math.abs(gap) > 0.3 ? gap : dt * (1 + clamp(gap * 2, -0.25, 0.25));
       }
-      time = FILM_CLOCK + filmTime;
+      time = CLOCK + filmTime;
       if (filmTime >= DURATION) {
         if (recorder.isRecording) recorder.stop();
         jump = { t: 1, go: remain };

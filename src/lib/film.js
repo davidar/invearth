@@ -36,6 +36,8 @@ const DETOUR = { from: 147, to: 165, longer: 30 };
 const LAST = 222;                    // black
 const LAST_CARD = LAST + 0.6;
 const later = (t) => (t > DETOUR.from ? t + DETOUR.longer : t);
+/** What time it is when the film begins */
+export const CLOCK = 600;
 export const END = later(LAST_CARD);
 export const DURATION = later(231);  // while the sound dies away
 
@@ -61,7 +63,7 @@ function before(time) {
 }
 
 /** A curve through [time, value] keys with no jolts: continuous acceleration */
-function spline(keys) {
+export function spline(keys) {
   const n = keys.length;
   const t = keys.map((k) => k[0]);
   const v = keys.map((k) => k[1]);
@@ -220,7 +222,7 @@ function basis(forward, up, target = new THREE.Quaternion()) {
 }
 
 /** Compass heading and pitch from a view to the lantern of a lighthouse */
-function bearingTo(site, view, height = site.ground + site.light.height) {
+export function bearingTo(site, view, height = site.ground + site.light.height) {
   const q = latLonToDirection(site.lat, site.lon).multiplyScalar(R + height / 1000)
     .applyMatrix4(frameAt(view.dir).transpose());
   q.y -= R;

@@ -11,7 +11,7 @@
  * MOMENTS sets how many go into a frame, LEVEL how much detail there is (3 is
  * more than any live frame could afford), WORKERS how many pages draw at once,
  * MBPS how big the result is. FROM and TO, in seconds, render just a stretch.
- * WORDS=none leaves out captions and titles (tools/short.mjs writes its own).
+ * WORDS=none leaves out captions and titles, PAGE="&short" draws the short film (tools/short.mjs has both).
  *
  * It works in short stretches kept in the work folder. Run it again after an
  * interruption and it goes on where it stopped; delete them to start afresh,
@@ -27,7 +27,7 @@ import path from 'path';
 const { chromium } = createRequire(process.env.PLAYWRIGHT ?? import.meta.url)('playwright-core');
 const [, , work, out, size = '1920x1080', rate = '30'] = process.argv;
 if (!work || !out) { console.log('node tools/render-film.mjs <work-dir> <out.mp4> [WxH] [fps]'); process.exit(1); }
-const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', SHRINK = '', WORDS = 'all', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
+const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', SHRINK = '', WORDS = 'all', PAGE = '', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
 const [width, height] = size.split('x').map(Number);
 const fps = Number(rate);
 const moments = Number(MOMENTS);
@@ -51,7 +51,7 @@ async function open() {
   const page = await browser.newPage({ viewport: { width, height } });
   page.on('pageerror', (e) => console.log('page error:', e.message));
   page.on('console', (m) => { if (/^(Tile|Town|Gave up)/.test(m.text())) console.log(m.text()); }); // other messages may have the token in them
-  await page.goto(`${at}?manual&scale=1&level=${LEVEL}`);
+  await page.goto(`${at}?manual&scale=1&level=${LEVEL}${PAGE}`);
   await page.waitForFunction(() => window.invearth, null, { timeout: 60000 });
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(prepare);
