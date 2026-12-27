@@ -11,6 +11,7 @@
  * MOMENTS sets how many go into a frame, LEVEL how much detail there is (3 is
  * more than any live frame could afford), WORKERS how many pages draw at once,
  * MBPS how big the result is. FROM and TO, in seconds, render just a stretch.
+ * WORDS=none leaves out captions and titles (tools/short.mjs writes its own).
  *
  * It works in short stretches kept in the work folder. Run it again after an
  * interruption and it goes on where it stopped; delete them to start afresh,
@@ -26,7 +27,7 @@ import path from 'path';
 const { chromium } = createRequire(process.env.PLAYWRIGHT ?? import.meta.url)('playwright-core');
 const [, , work, out, size = '1920x1080', rate = '30'] = process.argv;
 if (!work || !out) { console.log('node tools/render-film.mjs <work-dir> <out.mp4> [WxH] [fps]'); process.exit(1); }
-const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', SHRINK = '', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
+const { MOMENTS = '16', LEVEL = '3', WORKERS = '2', MBPS = '16', SHRINK = '', WORDS = 'all', CDP = 'http://localhost:9333', URL: at = 'http://localhost:5199/' } = process.env;
 const [width, height] = size.split('x').map(Number);
 const fps = Number(rate);
 const moments = Number(MOMENTS);
@@ -89,7 +90,19 @@ function prepare() {
     ctx.globalAlpha = 1;
   }
 
-  window.shoot = async (t, { fps, moments, shutter, keep }) => {
+  function titles(t) {
+    write('Inverted Earth', ramp(t, 0.3, 1.2) * (1 - ramp(t, 2.6, 4)), 0.105, 0.5, 0.53);
+    const end = ramp(t, I.END, I.END + 1.4) * (1 - ramp(t, I.DURATION - 1.2, I.DURATION - 0.1));
+    const plain = { shadow: false };
+    write('Inverted Earth', end, 0.085, 0.5, 0.42, plain);
+    write('Cape Otway Lighthouse, Australia', 0.85 * end, 0.026, 0.5, 0.52, plain);
+    write('Farol da Ponta do Albernaz, Azores', 0.85 * end, 0.026, 0.5, 0.562, plain);
+    const small = { shadow: false, font: 'system-ui, sans-serif' };
+    write('Imagery © Mapbox, © OpenStreetMap, © Maxar', 0.5 * end, 0.0165, 0.5, 0.66, small);
+    write('Planet maps by Solar System Scope, CC BY 4.0', 0.5 * end, 0.0165, 0.5, 0.688, small);
+  }
+
+  window.shoot = async (t, { fps, moments, shutter, keep, words }) => {
     await load(t);
     let now = null;
     for (let i = 0; i < moments; i++) {
@@ -102,16 +115,8 @@ function prepare() {
     card.height = canvas.height;
     ctx.drawImage(canvas, 0, 0);
     // The words, timed as the page times them
-    for (const [from, to, text, aside] of I.CAPTIONS) write(text, ramp(t, from, from + 1.2) * (1 - ramp(t, to, to + 1.2)), 0.036, ...(aside ? [0.765, 0.265] : [0.5, 0.87]));
-    write('Inverted Earth', ramp(t, 0.3, 1.2) * (1 - ramp(t, 2.6, 4)), 0.105, 0.5, 0.53);
-    const end = ramp(t, I.END, I.END + 1.4) * (1 - ramp(t, I.DURATION - 1.2, I.DURATION - 0.1));
-    const plain = { shadow: false };
-    write('Inverted Earth', end, 0.085, 0.5, 0.42, plain);
-    write('Cape Otway Lighthouse, Australia', 0.85 * end, 0.026, 0.5, 0.52, plain);
-    write('Farol da Ponta do Albernaz, Azores', 0.85 * end, 0.026, 0.5, 0.562, plain);
-    const small = { shadow: false, font: 'system-ui, sans-serif' };
-    write('Imagery © Mapbox, © OpenStreetMap, © Maxar', 0.5 * end, 0.0165, 0.5, 0.66, small);
-    write('Planet maps by Solar System Scope, CC BY 4.0', 0.5 * end, 0.0165, 0.5, 0.688, small);
+    if (words) for (const [from, to, text, aside] of I.CAPTIONS) write(text, ramp(t, from, from + 1.2) * (1 - ramp(t, to, to + 1.2)), 0.036, ...(aside ? [0.765, 0.265] : [0.5, 0.87]));
+    if (words) titles(t);
     const blob = await new Promise((r) => { card.toBlob(r, 'image/jpeg', 1); });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let s = '';
@@ -148,7 +153,7 @@ await Promise.all(pages.map(async (page) => {
       // The last second before the start is drawn like the real thing
       const m = f >= first - fps ? moments : 1;
       const data = await page.evaluate(([t, options]) => window.shoot(t, options),
-        [f / fps, { fps, moments: m, shutter: SHUTTER, keep }]);
+        [f / fps, { fps, moments: m, shutter: SHUTTER, keep, words: WORDS !== 'none' }]);
       if (keep && !encoder.stdin.write(Buffer.from(data, 'base64'))) {
         await new Promise((r) => { encoder.stdin.once('drain', r); });
       }

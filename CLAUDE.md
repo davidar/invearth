@@ -252,6 +252,8 @@ Notes
 - `tools/render-film.mjs` - Renders the film to video offline: level 3, several moments blended into each
   frame, the sun moving across its disc between them. About an hour in 1080p, four in 4K. It works in pieces of 8 s and
   goes on where it was stopped; `SHRINK` makes a smaller film of the same pieces
+- `tools/short.mjs` - An upright cut of the film for telephones, 48 s, drawn anew in that shape by render-film.mjs, with its
+  own words. About 20 minutes
 - `tools/still.mjs` - Stills of any moment, place or pose; the quickest way to see a change
 - `tools/jumps.mjs` - Steps through the film looking for things that pop. Run it after any change
   to the sky or the terrain; it should list only flashes of the lighthouses
